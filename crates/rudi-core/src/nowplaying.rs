@@ -131,10 +131,9 @@ fn publish_loop(
     events: Sender<AppEvent>,
 ) {
     let mpris_tx = events.clone();
-    let dbus_name = format!("rudi_fm.instance{}", std::process::id());
     let mut controls = MediaControls::new(PlatformConfig {
         display_name: "ruDI.FM",
-        dbus_name: &dbus_name,
+        dbus_name: "rudi_fm",
         hwnd: None,
     })
     .ok();

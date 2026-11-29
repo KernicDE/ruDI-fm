@@ -4,6 +4,9 @@ pub mod qobject {
         include!(<QtCore/QAbstractListModel>);
         #[qobject]
         type QAbstractListModel;
+        include!(<QtCore/QAbstractTableModel>);
+        #[qobject]
+        type QAbstractTableModel;
     }
 
     unsafe extern "C++" {
@@ -32,12 +35,21 @@ pub mod qobject {
         type ChannelModel = super::ChannelModelRust;
 
         #[qobject]
+        #[base = QAbstractTableModel]
+        type ShowModel = super::ShowModelRust;
+
+        #[qobject]
         #[qproperty(bool, playing)]
         #[qproperty(QString, title)]
         #[qproperty(QString, artist)]
         #[qproperty(QString, cover_url, cxx_name = "coverUrl")]
         #[qproperty(i32, volume, READ, WRITE = set_volume, NOTIFY)]
         #[qproperty(QString, status)]
+        #[qproperty(QString, detail_name, cxx_name = "detailName")]
+        #[qproperty(QString, detail_description, cxx_name = "detailDescription")]
+        #[qproperty(QString, detail_tempo, cxx_name = "detailTempo")]
+        #[qproperty(QString, detail_artists, cxx_name = "detailArtists")]
+        #[qproperty(QString, detail_history, cxx_name = "detailHistory")]
         type PlayerController = super::PlayerControllerRust;
 
         #[qobject]
@@ -58,7 +70,30 @@ pub mod qobject {
         fn row_count(self: &ChannelModel, parent: &QModelIndex) -> i32;
 
         #[qinvokable]
+        #[cxx_override]
+        fn data(self: &ShowModel, index: &QModelIndex, role: i32) -> QVariant;
+
+        #[qinvokable]
+        #[cxx_override]
+        #[cxx_name = "roleNames"]
+        fn role_names(self: &ShowModel) -> QHash_i32_QByteArray;
+
+        #[qinvokable]
+        #[cxx_override]
+        #[cxx_name = "rowCount"]
+        fn row_count(self: &ShowModel, parent: &QModelIndex) -> i32;
+
+        #[qinvokable]
+        #[cxx_override]
+        #[cxx_name = "columnCount"]
+        fn column_count(self: &ShowModel, parent: &QModelIndex) -> i32;
+
+        #[qinvokable]
         fn play(self: Pin<&mut PlayerController>, row: i32);
+
+        #[qinvokable]
+        #[cxx_name = "playShow"]
+        fn play_show(self: Pin<&mut PlayerController>, show: i32);
 
         #[qinvokable]
         fn stop(self: Pin<&mut PlayerController>);
@@ -98,6 +133,9 @@ pub mod qobject {
         fn index(self: &ChannelModel, row: i32, column: i32, parent: &QModelIndex) -> QModelIndex;
 
         #[inherit]
+        fn index(self: &ShowModel, row: i32, column: i32, parent: &QModelIndex) -> QModelIndex;
+
+        #[inherit]
         #[cxx_name = "beginResetModel"]
         unsafe fn begin_reset_model(self: Pin<&mut ChannelModel>);
 
@@ -106,10 +144,28 @@ pub mod qobject {
         unsafe fn end_reset_model(self: Pin<&mut ChannelModel>);
 
         #[inherit]
+        #[cxx_name = "beginResetModel"]
+        unsafe fn begin_reset_model(self: Pin<&mut ShowModel>);
+
+        #[inherit]
+        #[cxx_name = "endResetModel"]
+        unsafe fn end_reset_model(self: Pin<&mut ShowModel>);
+
+        #[inherit]
         #[qsignal]
         #[cxx_name = "dataChanged"]
         fn data_changed(
             self: Pin<&mut ChannelModel>,
+            top_left: &QModelIndex,
+            bottom_right: &QModelIndex,
+            roles: &QVector_i32,
+        );
+
+        #[inherit]
+        #[qsignal]
+        #[cxx_name = "dataChanged"]
+        fn data_changed(
+            self: Pin<&mut ShowModel>,
             top_left: &QModelIndex,
             bottom_right: &QModelIndex,
             roles: &QVector_i32,
@@ -122,6 +178,8 @@ pub mod qobject {
 
     impl cxx_qt::Threading for ChannelModel {}
     impl cxx_qt::Initialize for ChannelModel {}
+    impl cxx_qt::Threading for ShowModel {}
+    impl cxx_qt::Initialize for ShowModel {}
     impl cxx_qt::Threading for PlayerController {}
     impl cxx_qt::Initialize for PlayerController {}
     impl cxx_qt::Threading for CoverService {}
@@ -154,6 +212,13 @@ const PLAYING_ROLE: i32 = 261;
 const HEADER_ROLE: i32 = 262;
 const GROUP_ROLE: i32 = 263;
 const CHANNEL_INDEX_ROLE: i32 = 264;
+const SHOW_NAME_ROLE: i32 = 265;
+const SHOW_TIME_ROLE: i32 = 266;
+const SHOW_CHANNEL_ROLE: i32 = 267;
+const SHOW_LIVE_ROLE: i32 = 268;
+const SHOW_HEADER_ROLE: i32 = 269;
+const SHOW_INDEX_ROLE: i32 = 270;
+const SHOW_CHANNEL_INDEX_ROLE: i32 = 271;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -176,6 +241,27 @@ struct RowSnapshot {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+struct ShowRowSnapshot {
+    key: String,
+    name: String,
+    time: String,
+    channel: String,
+    live: bool,
+    header: bool,
+    show_index: i32,
+    channel_index: i32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct DetailSnapshot {
+    name: String,
+    description: String,
+    tempo: String,
+    artists: String,
+    history: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 struct PlayerSnapshot {
     playing: bool,
     title: String,
@@ -183,11 +269,13 @@ struct PlayerSnapshot {
     cover_url: String,
     volume: i32,
     status: String,
+    details: DetailSnapshot,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Snapshot {
     rows: Vec<RowSnapshot>,
+    shows: Vec<ShowRowSnapshot>,
     player: PlayerSnapshot,
 }
 
@@ -197,6 +285,7 @@ impl Snapshot {
         let Some(session) = guard.as_ref() else {
             return Self {
                 rows: Vec::new(),
+                shows: Vec::new(),
                 player: PlayerSnapshot {
                     status: runtime.startup_error.clone(),
                     ..PlayerSnapshot::default()
@@ -291,8 +380,80 @@ impl Snapshot {
                     String::new()
                 }
             });
+        let shows = session
+            .show_rows()
+            .0
+            .iter()
+            .filter_map(|row| match row {
+                Row::Header(name) => Some(ShowRowSnapshot {
+                    key: format!("header:{name}"),
+                    name: name.clone(),
+                    header: true,
+                    show_index: -1,
+                    channel_index: -1,
+                    ..ShowRowSnapshot::default()
+                }),
+                Row::Show(show_index) => {
+                    let show = session.shows.get(*show_index)?;
+                    let channel_index = session.show_channel(*show_index)?;
+                    Some(ShowRowSnapshot {
+                        key: format!("show:{}:{}", show.slug, show.channel_id),
+                        name: show.name.clone(),
+                        time: if show.live {
+                            "LIVE".to_string()
+                        } else {
+                            rudi_core::hm(show.next_start)
+                        },
+                        channel: session.channels.get(channel_index)?.name.clone(),
+                        live: show.live,
+                        header: false,
+                        show_index: *show_index as i32,
+                        channel_index: channel_index as i32,
+                    })
+                }
+                Row::Channel(_) => None,
+            })
+            .collect();
+        let detail_channel = *lock(&runtime.detail_channel);
+        let details = detail_channel
+            .or_else(|| session.selected_channel())
+            .and_then(|index| {
+                let channel = session.channels.get(index)?;
+                let info = session.info(channel);
+                let history = session
+                    .history
+                    .get(&channel.id)
+                    .map(|(_, tracks)| {
+                        tracks
+                            .iter()
+                            .take(30)
+                            .map(|track| {
+                                format!(
+                                    "{} {}  {}",
+                                    rudi_core::date(track.started),
+                                    rudi_core::hm(track.started),
+                                    track.display()
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .filter(|history| !history.is_empty())
+                    .unwrap_or_else(|| "Lade Titelverlauf …".to_string());
+                Some(DetailSnapshot {
+                    name: channel.name.clone(),
+                    description: session.desc(channel).to_string(),
+                    tempo: info.map(|info| info.tempo.clone()).unwrap_or_default(),
+                    artists: info
+                        .map(|info| info.artists.clone())
+                        .unwrap_or_else(|| channel.artists.join(", ")),
+                    history,
+                })
+            })
+            .unwrap_or_default();
         Self {
             rows,
+            shows,
             player: PlayerSnapshot {
                 playing: session.playing.is_some(),
                 title,
@@ -300,6 +461,7 @@ impl Snapshot {
                 cover_url,
                 volume: session.state.volume as i32,
                 status,
+                details,
             },
         }
     }
@@ -345,12 +507,62 @@ struct ModelUpdate {
     changes: Vec<RowChange>,
 }
 
+struct ShowModelRow {
+    name: QString,
+    time: QString,
+    channel: QString,
+    live: bool,
+    header: bool,
+    show_index: i32,
+    channel_index: i32,
+}
+
+impl From<ShowRowSnapshot> for ShowModelRow {
+    fn from(row: ShowRowSnapshot) -> Self {
+        Self {
+            name: QString::from(&row.name),
+            time: QString::from(&row.time),
+            channel: QString::from(&row.channel),
+            live: row.live,
+            header: row.header,
+            show_index: row.show_index,
+            channel_index: row.channel_index,
+        }
+    }
+}
+
+struct ShowRowChange {
+    row: i32,
+    data: ShowRowSnapshot,
+    roles: Vec<i32>,
+}
+
+struct ShowModelUpdate {
+    reset: bool,
+    rows: Vec<ShowRowSnapshot>,
+    changes: Vec<ShowRowChange>,
+}
+
 pub struct ChannelModelRust {
     runtime: Arc<Runtime>,
     rows: Vec<ModelRow>,
 }
 
 impl Default for ChannelModelRust {
+    fn default() -> Self {
+        Self {
+            runtime: Runtime::shared(),
+            rows: Vec::new(),
+        }
+    }
+}
+
+pub struct ShowModelRust {
+    runtime: Arc<Runtime>,
+    rows: Vec<ShowModelRow>,
+}
+
+impl Default for ShowModelRust {
     fn default() -> Self {
         Self {
             runtime: Runtime::shared(),
@@ -368,13 +580,20 @@ pub struct PlayerControllerRust {
     cover_url: QString,
     volume: i32,
     status: QString,
+    detail_name: QString,
+    detail_description: QString,
+    detail_tempo: QString,
+    detail_artists: QString,
+    detail_history: QString,
 }
 
 struct Runtime {
     session: Arc<Mutex<Option<Session>>>,
     startup_error: String,
     model_thread: Mutex<Option<cxx_qt::CxxQtThread<qobject::ChannelModel>>>,
+    show_thread: Mutex<Option<cxx_qt::CxxQtThread<qobject::ShowModel>>>,
     player_thread: Mutex<Option<cxx_qt::CxxQtThread<qobject::PlayerController>>>,
+    detail_channel: Mutex<Option<usize>>,
     previous: Mutex<Snapshot>,
     stopping: AtomicBool,
 }
@@ -395,8 +614,12 @@ impl Runtime {
             config.autoplay = false;
         }
 
+        let mut state = State::load();
+        if selftest {
+            state.favorites.clear();
+        }
         let (tx, rx) = channel();
-        let session = match Session::new(config, State::load(), tx) {
+        let session = match Session::new(config, state, tx) {
             Ok(mut session) => {
                 if !startup_error.is_empty() {
                     session.set_status(startup_error.clone());
@@ -408,7 +631,9 @@ impl Runtime {
                     session: Arc::new(Mutex::new(None)),
                     startup_error: error.to_string(),
                     model_thread: Mutex::new(None),
+                    show_thread: Mutex::new(None),
                     player_thread: Mutex::new(None),
+                    detail_channel: Mutex::new(None),
                     previous: Mutex::new(Snapshot::default()),
                     stopping: AtomicBool::new(false),
                 });
@@ -419,7 +644,9 @@ impl Runtime {
             session: Arc::new(Mutex::new(session)),
             startup_error,
             model_thread: Mutex::new(None),
+            show_thread: Mutex::new(None),
             player_thread: Mutex::new(None),
+            detail_channel: Mutex::new(None),
             previous: Mutex::new(Snapshot::default()),
             stopping: AtomicBool::new(false),
         });
@@ -467,6 +694,20 @@ impl Runtime {
         *lock(&self.previous) = snapshot;
     }
 
+    fn register_show_model(&self, qt_thread: cxx_qt::CxxQtThread<qobject::ShowModel>) {
+        *lock(&self.show_thread) = Some(qt_thread);
+        let snapshot = Snapshot::capture(self);
+        if let Some(qt_thread) = lock(&self.show_thread).as_ref() {
+            let update = ShowModelUpdate {
+                reset: true,
+                rows: snapshot.shows.clone(),
+                changes: Vec::new(),
+            };
+            let _ = qt_thread.queue(|mut model| model.as_mut().apply_update(update));
+        }
+        *lock(&self.previous) = snapshot;
+    }
+
     fn register_player(&self, qt_thread: cxx_qt::CxxQtThread<qobject::PlayerController>) {
         *lock(&self.player_thread) = Some(qt_thread);
         let snapshot = Snapshot::capture(self);
@@ -487,6 +728,9 @@ impl Runtime {
             return;
         }
         self.publish_model(&previous.rows, &snapshot.rows);
+        if previous.shows != snapshot.shows {
+            self.publish_shows(&previous.shows, &snapshot.shows);
+        }
         if previous.player != snapshot.player
             && let Some(qt_thread) = lock(&self.player_thread).as_ref()
         {
@@ -556,6 +800,64 @@ impl Runtime {
         }
     }
 
+    fn publish_shows(&self, previous: &[ShowRowSnapshot], next: &[ShowRowSnapshot]) {
+        let qt_thread = lock(&self.show_thread).as_ref().cloned();
+        let Some(qt_thread) = qt_thread else { return };
+        let structure_changed = previous.len() != next.len()
+            || previous
+                .iter()
+                .zip(next)
+                .any(|(old, new)| old.key != new.key || old.header != new.header);
+        let update = if structure_changed {
+            ShowModelUpdate {
+                reset: true,
+                rows: next.to_vec(),
+                changes: Vec::new(),
+            }
+        } else {
+            let changes = previous
+                .iter()
+                .zip(next)
+                .enumerate()
+                .filter(|(_, (old, new))| old != new)
+                .map(|(row, (old, new))| {
+                    let mut roles = Vec::new();
+                    if old.name != new.name {
+                        roles.extend([0, SHOW_NAME_ROLE]);
+                    }
+                    if old.time != new.time {
+                        roles.extend([0, SHOW_TIME_ROLE]);
+                    }
+                    if old.channel != new.channel {
+                        roles.extend([0, SHOW_CHANNEL_ROLE]);
+                    }
+                    if old.live != new.live {
+                        roles.push(SHOW_LIVE_ROLE);
+                    }
+                    if old.show_index != new.show_index {
+                        roles.push(SHOW_INDEX_ROLE);
+                    }
+                    if old.channel_index != new.channel_index {
+                        roles.push(SHOW_CHANNEL_INDEX_ROLE);
+                    }
+                    ShowRowChange {
+                        row: row as i32,
+                        data: new.clone(),
+                        roles,
+                    }
+                })
+                .collect();
+            ShowModelUpdate {
+                reset: false,
+                rows: Vec::new(),
+                changes,
+            }
+        };
+        if update.reset || !update.changes.is_empty() {
+            let _ = qt_thread.queue(|mut model| model.as_mut().apply_update(update));
+        }
+    }
+
     fn apply_player(
         controller: &mut Pin<&mut qobject::PlayerController>,
         snapshot: PlayerSnapshot,
@@ -573,6 +875,21 @@ impl Runtime {
         controller
             .as_mut()
             .set_status(QString::from(&snapshot.status));
+        controller
+            .as_mut()
+            .set_detail_name(QString::from(&snapshot.details.name));
+        controller
+            .as_mut()
+            .set_detail_description(QString::from(&snapshot.details.description));
+        controller
+            .as_mut()
+            .set_detail_tempo(QString::from(&snapshot.details.tempo));
+        controller
+            .as_mut()
+            .set_detail_artists(QString::from(&snapshot.details.artists));
+        controller
+            .as_mut()
+            .set_detail_history(QString::from(&snapshot.details.history));
         controller.as_mut().rust_mut().volume = snapshot.volume;
         controller.as_mut().volume_changed();
     }
@@ -585,15 +902,6 @@ impl Runtime {
             }
         }
         self.publish_current();
-    }
-
-    fn select(session: &mut Session, row: i32) -> bool {
-        if row >= 0 && session.rows.get(row as usize).is_some_and(Row::is_item) {
-            session.select_row(row as usize);
-            true
-        } else {
-            false
-        }
     }
 
     fn shutdown(&self) {
@@ -680,6 +988,95 @@ impl cxx_qt::Initialize for qobject::ChannelModel {
     }
 }
 
+impl qobject::ShowModel {
+    pub fn data(&self, index: &QModelIndex, role: i32) -> QVariant {
+        let row = index.row();
+        let column = index.column();
+        if row < 0 || !(0..3).contains(&column) {
+            return QVariant::default();
+        }
+        let Some(show) = self.rows.get(row as usize) else {
+            return QVariant::default();
+        };
+        if role == 0 {
+            return match column {
+                0 => QVariant::from(if show.header { &show.name } else { &show.time }),
+                1 if !show.header => QVariant::from(&show.name),
+                2 if !show.header => QVariant::from(&show.channel),
+                _ => QVariant::default(),
+            };
+        }
+        match role {
+            SHOW_NAME_ROLE => QVariant::from(&show.name),
+            SHOW_TIME_ROLE => QVariant::from(&show.time),
+            SHOW_CHANNEL_ROLE => QVariant::from(&show.channel),
+            SHOW_LIVE_ROLE => QVariant::from(&show.live),
+            SHOW_HEADER_ROLE => QVariant::from(&show.header),
+            SHOW_INDEX_ROLE => QVariant::from(&show.show_index),
+            SHOW_CHANNEL_INDEX_ROLE => QVariant::from(&show.channel_index),
+            _ => QVariant::default(),
+        }
+    }
+
+    pub fn role_names(&self) -> QHash<QHashPair_i32_QByteArray> {
+        let mut roles = QHash::default();
+        roles.insert(SHOW_NAME_ROLE, QByteArray::from("name"));
+        roles.insert(SHOW_TIME_ROLE, QByteArray::from("time"));
+        roles.insert(SHOW_CHANNEL_ROLE, QByteArray::from("channel"));
+        roles.insert(SHOW_LIVE_ROLE, QByteArray::from("live"));
+        roles.insert(SHOW_HEADER_ROLE, QByteArray::from("header"));
+        roles.insert(SHOW_INDEX_ROLE, QByteArray::from("showIndex"));
+        roles.insert(SHOW_CHANNEL_INDEX_ROLE, QByteArray::from("channelIndex"));
+        roles
+    }
+
+    pub fn row_count(&self, parent: &QModelIndex) -> i32 {
+        if parent.is_valid() {
+            0
+        } else {
+            self.rows.len() as i32
+        }
+    }
+
+    pub fn column_count(&self, parent: &QModelIndex) -> i32 {
+        if parent.is_valid() { 0 } else { 3 }
+    }
+
+    fn apply_update(self: Pin<&mut Self>, update: ShowModelUpdate) {
+        if update.reset {
+            let mut this = self;
+            unsafe { this.as_mut().begin_reset_model() };
+            this.as_mut().rust_mut().rows =
+                update.rows.into_iter().map(ShowModelRow::from).collect();
+            unsafe { this.as_mut().end_reset_model() };
+            return;
+        }
+
+        let mut this = self;
+        for change in update.changes {
+            let row = change.row as usize;
+            if row >= this.rows.len() {
+                continue;
+            }
+            this.as_mut().rust_mut().rows[row] = ShowModelRow::from(change.data);
+            let top_left = this.index(change.row, 0, &QModelIndex::default());
+            let bottom_right = this.index(change.row, 2, &QModelIndex::default());
+            let mut roles = QVector::<i32>::default();
+            for role in change.roles {
+                roles.append(role);
+            }
+            this.as_mut().data_changed(&top_left, &bottom_right, &roles);
+        }
+    }
+}
+
+impl cxx_qt::Initialize for qobject::ShowModel {
+    fn initialize(self: Pin<&mut Self>) {
+        let runtime = self.as_ref().runtime.clone();
+        runtime.register_show_model(self.as_ref().qt_thread());
+    }
+}
+
 impl qobject::PlayerController {
     fn runtime(&self) -> Arc<Runtime> {
         self.runtime
@@ -690,9 +1087,25 @@ impl qobject::PlayerController {
 
     pub fn play(self: Pin<&mut Self>, row: i32) {
         self.runtime().with_session(|session| {
-            if Runtime::select(session, row)
-                && let Some(Row::Channel(channel)) = session.rows.get(row as usize).cloned()
+            let Ok(channel) = usize::try_from(row) else {
+                return;
+            };
+            if session.channels.get(channel).is_some() {
+                session.select_channel(channel);
+                session.play_channel(channel);
+            }
+        });
+    }
+
+    pub fn play_show(self: Pin<&mut Self>, show: i32) {
+        self.runtime().with_session(|session| {
+            let Ok(show) = usize::try_from(show) else {
+                return;
+            };
+            if session.shows.get(show).is_some_and(|show| show.live)
+                && let Some(channel) = session.show_channel(show)
             {
+                session.select_channel(channel);
                 session.play_channel(channel);
             }
         });
@@ -727,15 +1140,22 @@ impl qobject::PlayerController {
 
     pub fn toggle_favorite(self: Pin<&mut Self>, row: i32) {
         self.runtime().with_session(|session| {
-            if Runtime::select(session, row) {
-                session.toggle_favorite();
+            if let Ok(channel) = usize::try_from(row) {
+                session.toggle_favorite_channel(channel);
             }
         });
     }
 
     pub fn select(self: Pin<&mut Self>, row: i32) {
-        self.runtime().with_session(|session| {
-            Runtime::select(session, row);
+        let runtime = self.runtime();
+        runtime.with_session(|session| {
+            let Ok(channel) = usize::try_from(row) else {
+                return;
+            };
+            if session.channels.get(channel).is_some() {
+                *lock(&runtime.detail_channel) = Some(channel);
+                session.select_channel(channel);
+            }
         });
     }
 

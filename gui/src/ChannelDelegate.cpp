@@ -1,4 +1,5 @@
 #include "ChannelDelegate.h"
+#include <QtGui/QMouseEvent>
 
 #include "CoverCache.h"
 #include "Roles.h"
@@ -20,6 +21,14 @@ ChannelDelegate::ChannelDelegate(CoverCache* covers, QObject* parent)
     , unstarred_(QIcon::fromTheme(QStringLiteral("non-starred-symbolic"), QIcon::fromTheme(QStringLiteral("bookmark"), QApplication::style()->standardIcon(QStyle::SP_FileIcon))))
     , playing_(QIcon::fromTheme(QStringLiteral("media-playback-start"), QApplication::style()->standardIcon(QStyle::SP_MediaPlay)))
 {
+}
+
+namespace {
+QRect starRectFor(const QRect& row)
+{
+    const QRect content = row.adjusted(margin, 4, -margin, -4);
+    return QRect(content.right() - 23, content.top() + (content.height() - 24) / 2, 24, 24);
+}
 }
 
 void ChannelDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const
@@ -52,7 +61,7 @@ void ChannelDelegate::paint(QPainter* painter, const QStyleOptionViewItem& optio
         painter->drawPixmap(coverRect, cover);
     }
 
-    const QRect starRect(content.right() - 23, content.top() + (content.height() - 24) / 2, 24, 24);
+    const QRect starRect = starRectFor(option.rect);
     const QIcon& star = index.data(ChannelRoles::Favorite).toBool() ? starred_ : unstarred_;
     star.paint(painter, starRect, Qt::AlignCenter);
 
@@ -77,4 +86,16 @@ QSize ChannelDelegate::sizeHint(const QStyleOptionViewItem& option, const QModel
     QSize size = QStyledItemDelegate::sizeHint(option, index);
     size.setHeight(index.data(ChannelRoles::Header).toBool() ? 32 : 64);
     return size;
+}
+
+bool ChannelDelegate::editorEvent(QEvent* event, QAbstractItemModel* model, const QStyleOptionViewItem& option, const QModelIndex& index)
+{
+    if (event->type() == QEvent::MouseButtonRelease && !index.data(ChannelRoles::Header).toBool()) {
+        auto* mouse = static_cast<QMouseEvent*>(event);
+        if (mouse->button() == Qt::LeftButton && starRectFor(option.rect).contains(mouse->position().toPoint())) {
+            emit favoriteClicked(index.data(ChannelRoles::ChannelIndex).toInt());
+            return true;
+        }
+    }
+    return QStyledItemDelegate::editorEvent(event, model, option, index);
 }

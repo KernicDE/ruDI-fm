@@ -15,3 +15,15 @@ enum Role {
     ChannelIndex,
 };
 }
+
+namespace ShowRoles {
+enum Role {
+    Name = Qt::UserRole + 9,
+    Time,
+    Channel,
+    Live,
+    Header,
+    ShowIndex,
+    ChannelIndex,
+};
+}

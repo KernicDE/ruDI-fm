@@ -15,6 +15,7 @@ use crate::player::{Player, PlayerEvent};
 use crate::stats::{self, Entry, Period, Stats};
 
 const HISTORY_MAX_AGE: Duration = Duration::from_secs(60);
+const HISTORY_ALL_INTERVAL: Duration = Duration::from_millis(500);
 const SELECT_DEBOUNCE: Duration = Duration::from_millis(350);
 const STATUS_TTL: Duration = Duration::from_secs(6);
 const MATCH_RETRY: Duration = Duration::from_millis(1500);
@@ -141,6 +142,8 @@ pub struct Session {
     pub shows_loading: bool,
     pub history: HashMap<u64, (Instant, Vec<Track>)>,
     history_pending: Option<u64>,
+    history_all_cursor: usize,
+    history_all_at: Instant,
 
     pub tabs: Vec<String>,
     pub tab: usize,
@@ -202,6 +205,8 @@ impl Session {
             shows_loading: true,
             history: HashMap::new(),
             history_pending: None,
+            history_all_cursor: 0,
+            history_all_at: Instant::now(),
             tabs,
             tab: 0,
             search: String::new(),
@@ -274,6 +279,42 @@ impl Session {
         self.channels.iter().position(|c| c.id == id)
     }
 
+    pub fn show_rows(&self) -> (Vec<Row>, usize) {
+        self.filtered_show_rows("")
+    }
+
+    fn filtered_show_rows(&self, q: &str) -> (Vec<Row>, usize) {
+        let now = unix_now();
+        let hit = |i: usize| {
+            let sh = &self.shows[i];
+            let chan = self.show_channel(i).map_or("", |c| self.channels[c].name.as_str());
+            let hay = format!("{} {} {chan}", sh.name, sh.tagline).to_lowercase();
+            q.split_whitespace().all(|w| hay.contains(w))
+        };
+        let mut rows = Vec::new();
+        let mut live: Vec<usize> = (0..self.shows.len()).filter(|&i| self.shows[i].live && self.show_channel(i).is_some() && hit(i)).collect();
+        live.sort_by_key(|&i| self.shows[i].name.to_lowercase());
+        if !live.is_empty() {
+            rows.push(Row::Header(tr("Jetzt live", "Live now").to_string()));
+            rows.extend(live.into_iter().map(Row::Show));
+        }
+        let plan_start = rows.len();
+        let mut plan: Vec<usize> = (0..self.shows.len())
+            .filter(|&i| self.shows[i].next_start > now && self.shows[i].next_start < now + 7 * 86400 && self.show_channel(i).is_some() && hit(i))
+            .collect();
+        plan.sort_by_key(|&i| self.shows[i].next_start);
+        let mut last_day = String::new();
+        for i in plan {
+            let day = day_label(self.shows[i].next_start);
+            if day != last_day {
+                rows.push(Row::Header(day.clone()));
+                last_day = day;
+            }
+            rows.push(Row::Show(i));
+        }
+        (rows, plan_start)
+    }
+
     fn channel_by_key(&self, key: &str) -> Option<usize> {
         self.channels.iter().position(|c| c.key == key)
     }
@@ -327,33 +368,7 @@ impl Session {
             favs.sort_by_key(|&i| std::cmp::Reverse(self.listen.get(&self.channels[i].key).copied().unwrap_or(0)));
             rows.extend(favs.into_iter().map(Row::Channel));
         } else {
-            let now = unix_now();
-            let hit = |i: usize| {
-                let sh = &self.shows[i];
-                let chan = self.show_channel(i).map_or("", |c| self.channels[c].name.as_str());
-                let hay = format!("{} {} {chan}", sh.name, sh.tagline).to_lowercase();
-                q.split_whitespace().all(|w| hay.contains(w))
-            };
-            let mut live: Vec<usize> = (0..self.shows.len()).filter(|&i| self.shows[i].live && self.show_channel(i).is_some() && hit(i)).collect();
-            live.sort_by_key(|&i| self.shows[i].name.to_lowercase());
-            if !live.is_empty() {
-                rows.push(Row::Header(tr("Jetzt live", "Live now").to_string()));
-                rows.extend(live.into_iter().map(Row::Show));
-            }
-            plan_start = rows.len();
-            let mut plan: Vec<usize> = (0..self.shows.len())
-                .filter(|&i| self.shows[i].next_start > now && self.shows[i].next_start < now + 7 * 86400 && self.show_channel(i).is_some() && hit(i))
-                .collect();
-            plan.sort_by_key(|&i| self.shows[i].next_start);
-            let mut last_day = String::new();
-            for i in plan {
-                let day = day_label(self.shows[i].next_start);
-                if day != last_day {
-                    rows.push(Row::Header(day.clone()));
-                    last_day = day;
-                }
-                rows.push(Row::Show(i));
-            }
+            (rows, plan_start) = self.filtered_show_rows(&q);
         }
 
         self.rows = rows;
@@ -418,6 +433,15 @@ impl Session {
     pub fn select_row(&mut self, idx: usize) {
         self.selected = Some(idx);
         self.selected_at = Instant::now();
+    }
+
+    pub fn select_channel(&mut self, channel: usize) {
+        let Some(ch) = self.channels.get(channel) else { return };
+        let id = ch.id;
+        if let Some(row) = self.rows.iter().position(|row| *row == Row::Channel(channel)) {
+            self.select_row(row);
+        }
+        self.request_history(id, false);
     }
 
     /// Channel order used for next/previous: visible list, falling back to all.
@@ -794,6 +818,24 @@ impl Session {
             self.request_history(id, false);
         }
 
+        if !self.loading
+            && self.history_pending.is_none()
+            && self.history_all_at.elapsed() >= HISTORY_ALL_INTERVAL
+        {
+            let count = self.channels.len();
+            for offset in 0..count {
+                let channel = (self.history_all_cursor + offset) % count;
+                let id = self.channels[channel].id;
+                let stale = self.history.get(&id).is_none_or(|(at, _)| at.elapsed() >= HISTORY_MAX_AGE);
+                if stale {
+                    self.history_all_cursor = (channel + 1) % count;
+                    self.history_all_at = Instant::now();
+                    self.request_history(id, false);
+                    break;
+                }
+            }
+        }
+
         if self.selected_at.elapsed() > SELECT_DEBOUNCE
             && let Some(sh) = self.selected_show()
             && !self.show_desc.contains_key(&sh.slug)
@@ -817,14 +859,19 @@ impl Session {
 
     pub fn toggle_favorite(&mut self) {
         if let Some(c) = self.selected_channel() {
-            let key = self.channels[c].key.clone();
-            if !self.state.favorites.remove(&key) {
-                self.state.favorites.insert(key);
-            }
-            self.state.save();
-            if self.tab == 1 {
-                self.rebuild_rows();
-            }
+            self.toggle_favorite_channel(c);
+        }
+    }
+
+    pub fn toggle_favorite_channel(&mut self, channel: usize) {
+        let Some(ch) = self.channels.get(channel) else { return };
+        let key = ch.key.clone();
+        if !self.state.favorites.remove(&key) {
+            self.state.favorites.insert(key);
+        }
+        self.state.save();
+        if self.tab == 1 {
+            self.rebuild_rows();
         }
     }
 

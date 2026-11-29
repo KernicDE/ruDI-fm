@@ -27,6 +27,7 @@ endif()
 
 if(WITH_KF6)
     find_package(KF6StatusNotifierItem REQUIRED)
+    find_package(KF6Notifications REQUIRED)
 endif()
 
 cxx_qt_import_crate(
@@ -46,5 +47,5 @@ add_executable(rudi-fm-gui
 target_link_libraries(rudi-fm-gui PRIVATE rudi_qt Qt6::Widgets)
 if(WITH_KF6)
     target_compile_definitions(rudi-fm-gui PRIVATE WITH_KF6)
-    target_link_libraries(rudi-fm-gui PRIVATE KF6::StatusNotifierItem)
+    target_link_libraries(rudi-fm-gui PRIVATE KF6::StatusNotifierItem KF6::Notifications)
 endif()
