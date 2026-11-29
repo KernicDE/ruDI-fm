@@ -484,9 +484,16 @@ void MainWindow::setupMenus()
     QAction* detailsToggle = detailsDock_->toggleViewAction();
     detailsToggle->setObjectName(QStringLiteral("detailsToggle"));
     viewMenu->addAction(detailsToggle);
-    connect(detailsToggle, &QAction::toggled, this, [this](bool visible) {
+    // triggered (nur Nutzeraktion): toggled feuert auch beim Ausblenden des Fensters und würde den Zustand verlieren
+    connect(detailsToggle, &QAction::triggered, this, [this](bool visible) {
         detailsEnabled_ = visible;
         updateDetailsVisibility();
+    });
+    connect(detailsDock_, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        // Schließen über das Dock-Kreuz bei sichtbarem Fenster im Kanäle-Tab ist eine Nutzeraktion
+        if (!visible && isVisible() && tabs_->currentIndex() == 0 && detailsEnabled_) {
+            detailsEnabled_ = false;
+        }
     });
     sidebarToggle_ = viewMenu->addAction(QStringLiteral("Seitenleiste"));
     sidebarToggle_->setObjectName(QStringLiteral("sidebarToggle"));
