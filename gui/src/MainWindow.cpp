@@ -17,6 +17,7 @@
 #include <QtGui/QIcon>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QKeySequence>
+#include <QtGui/QMouseEvent>
 #include <QtGui/QShortcut>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QDockWidget>
@@ -105,6 +106,7 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
 
     categories_ = new QStringListModel(this);
     navigation_ = new QListView(splitter_);
+    navigation_->setObjectName(QStringLiteral("sidebar"));
     navigation_->setModel(categories_);
     navigation_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     navigation_->setMinimumWidth(150);
@@ -116,16 +118,18 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     proxy_ = new ChannelFilterModel(this);
     proxy_->setSourceModel(model_);
     view_ = new QTreeView;
+    view_->setObjectName(QStringLiteral("channelView"));
     view_->setModel(proxy_);
     auto* delegate = new ChannelDelegate(covers_, view_);
     view_->setItemDelegate(delegate);
-    connect(delegate, &ChannelDelegate::favoriteClicked, this, [this](int channel) { player_->toggleFavorite(channel); });
     view_->setRootIsDecorated(false);
     view_->header()->setVisible(false);
     view_->setSelectionBehavior(QAbstractItemView::SelectRows);
     view_->setSelectionMode(QAbstractItemView::SingleSelection);
     view_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     view_->setMouseTracking(true);
+    view_->viewport()->setMouseTracking(true);
+    view_->viewport()->installEventFilter(this);
     view_->setContextMenuPolicy(Qt::CustomContextMenu);
 
     emptyLabel_ = new QLabel;
@@ -151,6 +155,7 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
 
     splitter_->setStretchFactor(0, 0);
     splitter_->setStretchFactor(1, 1);
+    splitter_->setSizes({200, 900});
 
     auto* toolbar = addToolBar(QStringLiteral("Suche"));
     toolbar->setMovable(false);
@@ -281,8 +286,9 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     restoreGeometry(settings.value(QStringLiteral("window/geometry")).toByteArray());
     splitter_->restoreState(settings.value(QStringLiteral("window/splitter")).toByteArray());
     detailsDock_->setVisible(settings.value(QStringLiteral("window/details"), false).toBool());
-    navigation_->setVisible(settings.value(QStringLiteral("window/sidebar"), true).toBool());
-    sidebarToggle_->setChecked(navigation_->isVisible());
+    const bool sidebarVisible = settings.value(QStringLiteral("window/sidebar"), true).toBool();
+    navigation_->setVisible(sidebarVisible);
+    sidebarToggle_->setChecked(sidebarVisible);
 }
 
 void MainWindow::setupPlayerDock()
@@ -392,6 +398,7 @@ void MainWindow::setupMenus()
     auto* viewMenu = menuBar()->addMenu(QStringLiteral("Ansicht"));
     viewMenu->addAction(detailsDock_->toggleViewAction());
     sidebarToggle_ = viewMenu->addAction(QStringLiteral("Seitenleiste"));
+    sidebarToggle_->setObjectName(QStringLiteral("sidebarToggle"));
     sidebarToggle_->setCheckable(true);
     sidebarToggle_->setChecked(true);
     connect(sidebarToggle_, &QAction::toggled, navigation_, &QWidget::setVisible);
@@ -620,12 +627,43 @@ void MainWindow::saveSettings()
     settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
     settings.setValue(QStringLiteral("window/splitter"), splitter_->saveState());
     settings.setValue(QStringLiteral("window/details"), detailsDock_->isVisible());
-    settings.setValue(QStringLiteral("window/sidebar"), navigation_->isVisible());
+    settings.setValue(QStringLiteral("window/sidebar"), !navigation_->isHidden());
     settings.sync();
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == view_->viewport()) {
+        if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease) {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            const QPoint position = mouse->position().toPoint();
+            const QModelIndex index = view_->indexAt(position);
+            if (mouse->button() == Qt::LeftButton && index.isValid() && !index.data(ChannelRoles::Header).toBool()
+                && ChannelDelegate::starRect(view_->visualRect(index)).contains(position)) {
+                if (event->type() == QEvent::MouseButtonRelease) {
+                    player_->toggleFavorite(index.data(ChannelRoles::ChannelIndex).toInt());
+                }
+                return true;
+            }
+        }
+        if (event->type() == QEvent::MouseMove) {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            const QPoint position = mouse->position().toPoint();
+            const QModelIndex index = view_->indexAt(position);
+            const bool overStar = index.isValid() && !index.data(ChannelRoles::Header).toBool()
+                && ChannelDelegate::starRect(view_->visualRect(index)).contains(position);
+            if (overStar) {
+                view_->viewport()->setCursor(Qt::PointingHandCursor);
+                view_->viewport()->setToolTip(QStringLiteral("Favorit umschalten"));
+            } else {
+                view_->viewport()->unsetCursor();
+                view_->viewport()->setToolTip(QString());
+            }
+        } else if (event->type() == QEvent::Leave) {
+            view_->viewport()->unsetCursor();
+            view_->viewport()->setToolTip(QString());
+        }
+    }
     if (watched == search_ && event->type() == QEvent::KeyPress) {
         const auto* key = static_cast<QKeyEvent*>(event);
         if (key->key() == Qt::Key_Escape) {

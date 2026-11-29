@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QtCore/QEvent>
 #include <QtGui/QIcon>
 #include <QtWidgets/QStyledItemDelegate>
 
@@ -12,12 +11,9 @@ class ChannelDelegate : public QStyledItemDelegate
 
 public:
     explicit ChannelDelegate(CoverCache* covers, QObject* parent = nullptr);
+    static QRect starRect(const QRect& row);
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
-    bool editorEvent(QEvent* event, QAbstractItemModel* model, const QStyleOptionViewItem& option, const QModelIndex& index) override;
-
-signals:
-    void favoriteClicked(int channelIndex);
 
 private:
     CoverCache* covers_;
