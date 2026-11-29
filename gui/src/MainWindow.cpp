@@ -10,17 +10,20 @@
 #include "rudi_qt/src/lib.cxxqt.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QDateTime>
 #include <QtCore/QEvent>
 #include <QtCore/QIdentityProxyModel>
 #include <QtCore/QSettings>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QStringListModel>
+#include <QtCore/QTimer>
 #include <QtGui/QAction>
 #include <QtGui/QCloseEvent>
 #include <QtGui/QIcon>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QKeySequence>
 #include <QtGui/QMouseEvent>
+#include <QtGui/QPainter>
 #include <QtGui/QShortcut>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QDockWidget>
@@ -40,6 +43,7 @@
 #include <QtWidgets/QTabBar>
 #include <QtWidgets/QStatusBar>
 #include <QtWidgets/QStyle>
+#include <QtWidgets/QStyledItemDelegate>
 #include <QtWidgets/QToolBar>
 #include <QtWidgets/QToolButton>
 #include <QtWidgets/QTreeView>
@@ -70,6 +74,23 @@ public:
             }
         }
         return QIdentityProxyModel::headerData(section, orientation, role);
+    }
+};
+
+class ShowDelegate : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QStyleOptionViewItem adjusted(option);
+        initStyleOption(&adjusted, index);
+        if (index.column() == 0 && index.data(ShowRoles::Live).toBool()) {
+            adjusted.font.setBold(true);
+            adjusted.text = QStringLiteral("● LIVE");
+        }
+        QStyledItemDelegate::paint(painter, adjusted, index);
     }
 };
 
@@ -116,12 +137,18 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     topLayout->setContentsMargins(8, 6, 8, 6);
     tabs_ = new QTabBar(central);
     tabs_->setObjectName(QStringLiteral("mainTabs"));
+    tabs_->setFocusPolicy(Qt::StrongFocus);
+    tabs_->setAccessibleName(QStringLiteral("Ansichten"));
+    tabs_->setAccessibleDescription(QStringLiteral("Wechsel zwischen Kanälen und Shows"));
     tabs_->setExpanding(false);
     tabs_->addTab(QStringLiteral("Kanäle"));
     tabs_->addTab(QStringLiteral("Shows"));
     topLayout->addWidget(tabs_);
     search_ = new QLineEdit(central);
     search_->setObjectName(QStringLiteral("search"));
+    search_->setFocusPolicy(Qt::StrongFocus);
+    search_->setAccessibleName(QStringLiteral("Suche"));
+    search_->setAccessibleDescription(QStringLiteral("Kanäle oder Shows nach Namen filtern"));
     search_->setPlaceholderText(QStringLiteral("Kanäle suchen …"));
     search_->setClearButtonEnabled(true);
     search_->installEventFilter(this);
@@ -143,6 +170,9 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     navigation_ = new QListView(splitter_);
     navigation_->setObjectName(QStringLiteral("sidebar"));
     navigation_->setModel(categories_);
+    navigation_->setFocusPolicy(Qt::StrongFocus);
+    navigation_->setAccessibleName(QStringLiteral("Stilrichtungen"));
+    navigation_->setAccessibleDescription(QStringLiteral("Kanäle nach Stilrichtung oder Favoriten filtern"));
     navigation_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     navigation_->setMinimumWidth(150);
     splitter_->addWidget(navigation_);
@@ -152,6 +182,10 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     view_ = new QTreeView;
     view_->setObjectName(QStringLiteral("channelView"));
     view_->setModel(proxy_);
+    view_->setFocusPolicy(Qt::StrongFocus);
+    view_->setAccessibleName(QStringLiteral("Kanäle"));
+    view_->setAccessibleDescription(QStringLiteral("Kanalliste; Enter spielt, F schaltet den Favoriten um"));
+    view_->setFrameShape(QFrame::NoFrame);
     auto* delegate = new ChannelDelegate(covers_, view_);
     view_->setItemDelegate(delegate);
     view_->setRootIsDecorated(false);
@@ -171,24 +205,65 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     channelPage_ = new QStackedWidget;
     channelPage_->addWidget(view_);
     channelPage_->addWidget(emptyLabel_);
-    splitter_->addWidget(channelPage_);
+    channelContent_ = new QWidget(splitter_);
+    channelContent_->setObjectName(QStringLiteral("channelContent"));
+    channelContent_->setMaximumWidth(1000);
+    channelContent_->setAutoFillBackground(true);
+    channelContent_->setBackgroundRole(QPalette::Window);
+    auto* channelContentLayout = new QVBoxLayout(channelContent_);
+    channelContentLayout->setContentsMargins(0, 0, 0, 0);
+    channelContentLayout->addWidget(channelPage_);
+    auto* centeredChannels = new QWidget(splitter_);
+    centeredChannels->setAutoFillBackground(true);
+    centeredChannels->setBackgroundRole(QPalette::Window);
+    auto* centeredChannelsLayout = new QHBoxLayout(centeredChannels);
+    centeredChannelsLayout->setContentsMargins(0, 0, 0, 0);
+    centeredChannelsLayout->addStretch();
+    centeredChannelsLayout->addWidget(channelContent_, 1);
+    centeredChannelsLayout->addStretch();
+    splitter_->addWidget(centeredChannels);
 
     showsProxy_ = new ShowFilterModel(this);
     showsProxy_->setSourceModel(shows_);
     showsView_ = new QTreeView;
     showsView_->setObjectName(QStringLiteral("showsView"));
     showsView_->setModel(new ShowHeaders(showsProxy_, this));
+    showsView_->setItemDelegate(new ShowDelegate(showsView_));
+    showsView_->setFocusPolicy(Qt::StrongFocus);
+    showsView_->setAccessibleName(QStringLiteral("Shows"));
+    showsView_->setAccessibleDescription(QStringLiteral("Showplan; Enter spielt eine laufende Show"));
+    showsView_->setFrameShape(QFrame::NoFrame);
     showsView_->setRootIsDecorated(false);
     showsView_->setSelectionBehavior(QAbstractItemView::SelectRows);
     showsView_->setSelectionMode(QAbstractItemView::SingleSelection);
     showsView_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     showsView_->setAllColumnsShowFocus(true);
-    showsView_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    showsView_->header()->setSectionResizeMode(1, QHeaderView::Stretch);
-    showsView_->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    showsView_->header()->setObjectName(QStringLiteral("showsHeader"));
+    showsView_->header()->setStretchLastSection(false);
+    showsView_->header()->setSectionResizeMode(QHeaderView::Interactive);
+    showsView_->header()->resizeSection(0, 56);
+    showsView_->header()->resizeSection(2, 220);
+
+    showsContent_ = new QWidget(pages_);
+    showsContent_->setObjectName(QStringLiteral("showsContent"));
+    showsContent_->setMaximumWidth(1000);
+    showsContent_->setAutoFillBackground(true);
+    showsContent_->setBackgroundRole(QPalette::Window);
+    showsContent_->installEventFilter(this);
+    auto* showsContentLayout = new QVBoxLayout(showsContent_);
+    showsContentLayout->setContentsMargins(0, 0, 0, 0);
+    showsContentLayout->addWidget(showsView_);
+    auto* centeredShows = new QWidget(pages_);
+    centeredShows->setAutoFillBackground(true);
+    centeredShows->setBackgroundRole(QPalette::Window);
+    auto* centeredShowsLayout = new QHBoxLayout(centeredShows);
+    centeredShowsLayout->setContentsMargins(0, 0, 0, 0);
+    centeredShowsLayout->addStretch();
+    centeredShowsLayout->addWidget(showsContent_, 1);
+    centeredShowsLayout->addStretch();
 
     pages_->addWidget(channelsWidget);
-    pages_->addWidget(showsView_);
+    pages_->addWidget(centeredShows);
 
     splitter_->setStretchFactor(0, 0);
     splitter_->setStretchFactor(1, 1);
@@ -255,14 +330,20 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     connect(showsProxy_, &QAbstractItemModel::rowsInserted, this, &MainWindow::updateShowSpans);
     connect(showsProxy_, &QAbstractItemModel::rowsRemoved, this, &MainWindow::updateShowSpans);
     connect(showsProxy_, &QAbstractItemModel::modelReset, this, &MainWindow::updateShowSpans);
+    connect(showsView_->header(), &QHeaderView::sectionResized, this, [this](int, int, int) {
+        if (!adjustingShowColumns_) {
+            showsColumnsCustomized_ = true;
+        }
+    });
 
     connect(player_, &PlayerController::playingChanged, this, &MainWindow::updatePlaying);
     connect(player_, &PlayerController::titleChanged, this, [this] {
-        playerTitle_->setText(player_->getTitle());
+        playerTitle_->setText(player_->getPlaying() ? player_->getTitle() : QStringLiteral("Nicht spielend"));
+        updatePlayerStatus();
         notifyTitleChanged();
     });
     connect(player_, &PlayerController::artistChanged, this, [this] {
-        playerArtist_->setText(player_->getArtist());
+        playerArtist_->setText(player_->getPlaying() ? player_->getArtist() : QString());
     });
     connect(player_, &PlayerController::coverUrlChanged, this, &MainWindow::updatePlayerCover);
     connect(player_, &PlayerController::detailNameChanged, this, &MainWindow::updateDetails);
@@ -283,10 +364,14 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     connect(player_, &PlayerController::volumeChanged, this, [this] {
         const QSignalBlocker blocker(volume_);
         volume_->setValue(player_->getVolume());
+        updateVolume();
     });
     connect(player_, &PlayerController::statusChanged, this, [this] {
         statusBar()->showMessage(player_->getStatus());
+        updatePlayerStatus();
     });
+    connect(player_, &PlayerController::qualityChanged, this, &MainWindow::updatePlayerStatus);
+    connect(player_, &PlayerController::trackStartedChanged, this, &MainWindow::updatePlayerStatus);
     connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
         saveSettings();
     });
@@ -298,14 +383,23 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     updateDetails();
     updatePlayerChannel();
     updateShowSpans();
-    playerTitle_->setText(player_->getTitle());
-    playerArtist_->setText(player_->getArtist());
+    playerTitle_->setText(player_->getPlaying() ? player_->getTitle() : QStringLiteral("Nicht spielend"));
+    playerArtist_->setText(player_->getPlaying() ? player_->getArtist() : QString());
     volume_->setValue(player_->getVolume());
+    updateVolume();
+    updatePlayerStatus();
     updatePlayerCover();
 
     QSettings settings;
     restoreGeometry(settings.value(QStringLiteral("window/geometry")).toByteArray());
     splitter_->restoreState(settings.value(QStringLiteral("window/splitter")).toByteArray());
+    const QByteArray showsHeader = settings.value(QStringLiteral("window/showsHeader")).toByteArray();
+    if (!showsHeader.isEmpty()) {
+        adjustingShowColumns_ = true;
+        showsView_->header()->restoreState(showsHeader);
+        adjustingShowColumns_ = false;
+        showsColumnsCustomized_ = true;
+    }
     detailsEnabled_ = settings.value(QStringLiteral("window/details"), true).toBool();
     const bool sidebarVisible = settings.value(QStringLiteral("window/sidebar"), true).toBool();
     navigation_->setVisible(sidebarVisible);
@@ -313,6 +407,19 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     const int tab = qBound(0, settings.value(QStringLiteral("window/tab"), 0).toInt(), 1);
     tabs_->setCurrentIndex(tab);
     switchTab(tab);
+
+    QWidget::setTabOrder(search_, tabs_);
+    QWidget::setTabOrder(tabs_, navigation_);
+    QWidget::setTabOrder(navigation_, view_);
+    QWidget::setTabOrder(view_, showsView_);
+    QWidget::setTabOrder(showsView_, previous_);
+    QWidget::setTabOrder(previous_, playStop_);
+    QWidget::setTabOrder(playStop_, next_);
+    QWidget::setTabOrder(next_, random_);
+    QWidget::setTabOrder(random_, volume_);
+    QWidget::setTabOrder(volume_, detailHistory_);
+    qApp->installEventFilter(this);
+    updateShowColumnWidths();
 }
 
 void MainWindow::setupPlayerDock()
@@ -336,6 +443,7 @@ void MainWindow::setupPlayerDock()
     playerCover_ = new QLabel(left);
     playerCover_->setFixedSize(80, 80);
     playerCover_->setAlignment(Qt::AlignCenter);
+    playerCover_->setAccessibleName(QStringLiteral("Cover"));
     leftLayout->addWidget(playerCover_);
 
     auto* textLayout = new QVBoxLayout;
@@ -358,66 +466,93 @@ void MainWindow::setupPlayerDock()
     auto* center = new QWidget(content);
     auto* centerLayout = new QVBoxLayout(center);
     centerLayout->setContentsMargins(0, 0, 0, 0);
-    playerChannelInfo_ = new ElidedLabel(center);
-    playerChannelInfo_->setObjectName(QStringLiteral("playerChannelInfo"));
-    playerChannelInfo_->setElideLines(3);
-    playerChannelInfo_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-    QFont infoFont = playerChannelInfo_->font();
-    infoFont.setPointSizeF(qMax(1.0, infoFont.pointSizeF() - 1.0));
-    playerChannelInfo_->setFont(infoFont);
-    centerLayout->addWidget(playerChannelInfo_);
+    centerLayout->addStretch(1);
+    playerStatus_ = new ElidedLabel(center);
+    playerStatus_->setObjectName(QStringLiteral("playerStatus"));
+    playerStatus_->setAccessibleName(QStringLiteral("Wiedergabestatus"));
+    playerStatus_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    centerLayout->addWidget(playerStatus_);
     centerLayout->addWidget(new VisualizerWidget(center));
     centerLayout->addStretch(1);
     layout->addWidget(center, 1);
 
     auto* right = new QWidget(content);
-    right->setFixedWidth(200);
+    right->setFixedWidth(250);
     auto* rightLayout = new QVBoxLayout(right);
     rightLayout->setContentsMargins(0, 0, 0, 0);
     rightLayout->setSpacing(6);
+    rightLayout->addStretch(1);
     auto* buttons = new QHBoxLayout;
     buttons->setContentsMargins(0, 0, 0, 0);
-    buttons->setAlignment(Qt::AlignRight | Qt::AlignTop);
-    auto* previous = new QToolButton(right);
-    previous->setIcon(themedIcon(this, "media-skip-backward", QStyle::SP_MediaSkipBackward));
-    previous->setToolTip(QStringLiteral("Vorheriger Kanal (P)"));
-    connect(previous, &QToolButton::clicked, player_, &PlayerController::prev);
-    buttons->addWidget(previous);
+    buttons->setAlignment(Qt::AlignRight);
+    previous_ = new QToolButton(right);
+    previous_->setObjectName(QStringLiteral("previous"));
+    previous_->setFocusPolicy(Qt::StrongFocus);
+    previous_->setAccessibleName(QStringLiteral("Zurück"));
+    previous_->setAccessibleDescription(QStringLiteral("Vorheriger Kanal"));
+    previous_->setIcon(themedIcon(this, "media-skip-backward", QStyle::SP_MediaSkipBackward));
+    previous_->setToolTip(QStringLiteral("Zurück (P)"));
+    connect(previous_, &QToolButton::clicked, player_, &PlayerController::prev);
+    buttons->addWidget(previous_);
 
     playStop_ = new QToolButton(right);
     playStop_->setObjectName(QStringLiteral("playStop"));
+    playStop_->setFocusPolicy(Qt::StrongFocus);
     playStop_->setToolTip(QStringLiteral("Start/Stop (Leertaste)"));
     connect(playStop_, &QToolButton::clicked, player_, &PlayerController::toggle);
     buttons->addWidget(playStop_);
 
-    auto* next = new QToolButton(right);
-    next->setIcon(themedIcon(this, "media-skip-forward", QStyle::SP_MediaSkipForward));
-    next->setToolTip(QStringLiteral("Nächster Kanal (N)"));
-    connect(next, &QToolButton::clicked, player_, &PlayerController::next);
-    buttons->addWidget(next);
+    next_ = new QToolButton(right);
+    next_->setObjectName(QStringLiteral("next"));
+    next_->setFocusPolicy(Qt::StrongFocus);
+    next_->setAccessibleName(QStringLiteral("Weiter"));
+    next_->setAccessibleDescription(QStringLiteral("Nächster Kanal"));
+    next_->setIcon(themedIcon(this, "media-skip-forward", QStyle::SP_MediaSkipForward));
+    next_->setToolTip(QStringLiteral("Weiter (N)"));
+    connect(next_, &QToolButton::clicked, player_, &PlayerController::next);
+    buttons->addWidget(next_);
 
-    auto* random = new QToolButton(right);
-    random->setIcon(themedIcon(this, "media-playlist-shuffle", QStyle::SP_BrowserReload));
-    random->setToolTip(QStringLiteral("Zufallskanal (R)"));
-    connect(random, &QToolButton::clicked, player_, &PlayerController::random);
-    buttons->addWidget(random);
+    random_ = new QToolButton(right);
+    random_->setObjectName(QStringLiteral("random"));
+    random_->setFocusPolicy(Qt::StrongFocus);
+    random_->setAccessibleName(QStringLiteral("Zufall"));
+    random_->setAccessibleDescription(QStringLiteral("Zufälligen Kanal wiedergeben"));
+    random_->setIcon(themedIcon(this, "media-playlist-shuffle", QStyle::SP_BrowserReload));
+    random_->setToolTip(QStringLiteral("Zufall (R)"));
+    connect(random_, &QToolButton::clicked, player_, &PlayerController::random);
+    buttons->addWidget(random_);
     rightLayout->addLayout(buttons);
 
     auto* volumeRow = new QHBoxLayout;
     volumeRow->setContentsMargins(0, 0, 0, 0);
-    volumeRow->setAlignment(Qt::AlignRight);
     auto* volumeIcon = new QLabel(right);
     volumeIcon->setPixmap(QIcon::fromTheme(QStringLiteral("audio-volume-high")).pixmap(16, 16));
+    volumeIcon->setAccessibleName(QStringLiteral("Lautstärke-Symbol"));
     volumeRow->addWidget(volumeIcon);
     volume_ = new QSlider(Qt::Horizontal, right);
+    volume_->setObjectName(QStringLiteral("volume"));
+    volume_->setFocusPolicy(Qt::StrongFocus);
     volume_->setRange(0, 130);
-    volume_->setFixedWidth(160);
-    volume_->setToolTip(QStringLiteral("Lautstärke"));
+    volume_->setSingleStep(5);
+    volume_->setPageStep(5);
+    volume_->setFixedWidth(150);
+    volume_->setAccessibleName(QStringLiteral("Lautstärke"));
+    volume_->setToolTip(QStringLiteral("Lautstärke (Pfeiltasten/Scrollrad: 5 %)"));
     connect(volume_, &QSlider::valueChanged, player_, &PlayerController::setVolume);
+    connect(volume_, &QSlider::valueChanged, this, &MainWindow::updateVolume);
     volumeRow->addWidget(volume_);
+    volumeValue_ = new QLabel(right);
+    volumeValue_->setObjectName(QStringLiteral("volumeValue"));
+    volumeValue_->setMinimumWidth(42);
+    volumeValue_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    volumeRow->addWidget(volumeValue_);
     rightLayout->addLayout(volumeRow);
     rightLayout->addStretch(1);
     layout->addWidget(right);
+
+    statusTimer_ = new QTimer(this);
+    statusTimer_->setInterval(1000);
+    connect(statusTimer_, &QTimer::timeout, this, &MainWindow::updatePlayerStatus);
 
     dock->setWidget(content);
     addDockWidget(Qt::BottomDockWidgetArea, dock);
@@ -427,6 +562,8 @@ void MainWindow::setupDetailsDock()
 {
     detailsDock_ = new QDockWidget(QStringLiteral("Details"), this);
     detailsDock_->setObjectName(QStringLiteral("detailsDock"));
+    detailsDock_->setAccessibleName(QStringLiteral("Details"));
+    detailsDock_->setAccessibleDescription(QStringLiteral("Beschreibung, Kanalinformationen und Titelverlauf"));
     detailsDock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     detailsDock_->setMinimumWidth(280);
     auto* scroll = new QScrollArea(detailsDock_);
@@ -462,6 +599,9 @@ void MainWindow::setupDetailsDock()
     layout->addWidget(detailHistoryLabel_);
     detailHistory_ = new QPlainTextEdit(content);
     detailHistory_->setObjectName(QStringLiteral("detailHistory"));
+    detailHistory_->setFocusPolicy(Qt::StrongFocus);
+    detailHistory_->setAccessibleName(QStringLiteral("Titelverlauf"));
+    detailHistory_->setAccessibleDescription(QStringLiteral("Zuletzt gespielte Titel des ausgewählten Kanals"));
     detailHistory_->setReadOnly(true);
     detailHistory_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     detailHistory_->setMinimumHeight(180);
@@ -566,8 +706,6 @@ void MainWindow::setupShortcuts()
         tabs_->setCurrentIndex(1);
     });
     shortcut(QKeySequence(QStringLiteral("Ctrl+Q")), this, Qt::WindowShortcut, qApp, &QCoreApplication::quit);
-    shortcut(QKeySequence(Qt::Key_Space), view_, Qt::WidgetWithChildrenShortcut, player_, &PlayerController::toggle);
-    shortcut(QKeySequence(Qt::Key_Space), showsView_, Qt::WidgetWithChildrenShortcut, player_, &PlayerController::toggle);
     shortcut(QKeySequence(Qt::Key_F), view_, Qt::WidgetWithChildrenShortcut, this, &MainWindow::toggleFavorite);
     shortcut(QKeySequence(Qt::Key_N), view_, Qt::WidgetWithChildrenShortcut, player_, &PlayerController::next);
     shortcut(QKeySequence(Qt::Key_P), view_, Qt::WidgetWithChildrenShortcut, player_, &PlayerController::prev);
@@ -587,7 +725,9 @@ void MainWindow::switchTab(int index)
     }
     updateEmptyState();
     updateShowSpans();
+    updateShowColumnWidths();
     updateDetails();
+    (index == 0 ? static_cast<QWidget*>(view_) : static_cast<QWidget*>(showsView_))->setFocus(Qt::TabFocusReason);
     QSettings settings;
     settings.setValue(QStringLiteral("window/tab"), index);
 }
@@ -627,6 +767,7 @@ void MainWindow::selectFirstChannel()
 
 void MainWindow::selectFirstShow()
 {
+    showsView_->scrollToTop();
     const QModelIndex current = showsView_->currentIndex();
     if (current.isValid() && !current.data(ShowRoles::Header).toBool()) {
         player_->selectShow(current.data(ShowRoles::ShowIndex).toInt());
@@ -662,6 +803,19 @@ void MainWindow::updateShowSpans()
         const QModelIndex index = showsProxy_->index(row, 0);
         showsView_->setFirstColumnSpanned(row, {}, index.data(ShowRoles::Header).toBool());
     }
+}
+
+void MainWindow::updateShowColumnWidths()
+{
+    if (showsColumnsCustomized_) {
+        return;
+    }
+    adjustingShowColumns_ = true;
+    const int width = showsContent_->width();
+    showsView_->header()->resizeSection(0, 56);
+    showsView_->header()->resizeSection(1, qMax(120, qMin(qRound(width * 0.6), width - 276)));
+    showsView_->header()->resizeSection(2, 220);
+    adjustingShowColumns_ = false;
 }
 
 int MainWindow::currentChannelIndex() const
@@ -728,17 +882,29 @@ void MainWindow::updateDetailsVisibility()
 void MainWindow::updatePlayerChannel()
 {
     playerChannelName_->setText(player_->getChannelName());
-    QStringList info;
-    if (!player_->getChannelDescription().isEmpty()) {
-        info.push_back(player_->getChannelDescription());
+}
+
+void MainWindow::updatePlayerStatus()
+{
+    const bool playing = player_->getPlaying();
+    const QString status = player_->getStatus().isEmpty()
+        ? (playing ? QStringLiteral("Verbunden") : QStringLiteral("Nicht spielend"))
+        : player_->getStatus();
+    qint64 elapsed = 0;
+    if (playing && player_->getTrackStarted() > 0) {
+        elapsed = qMax<qint64>(0, QDateTime::currentSecsSinceEpoch() - player_->getTrackStarted());
     }
-    if (!player_->getChannelTempo().isEmpty()) {
-        info.push_back(QStringLiteral("Tempo: %1").arg(player_->getChannelTempo()));
-    }
-    if (!player_->getChannelArtists().isEmpty()) {
-        info.push_back(QStringLiteral("Typische Artists: %1").arg(player_->getChannelArtists()));
-    }
-    playerChannelInfo_->setText(info.join(QLatin1Char('\n')));
+    const QString runtime = QStringLiteral("%1:%2")
+                                .arg(elapsed / 60, 2, 10, QLatin1Char('0'))
+                                .arg(elapsed % 60, 2, 10, QLatin1Char('0'));
+    playerStatus_->setText(QStringLiteral("%1 · %2 · %3").arg(player_->getQuality(), status, runtime));
+}
+
+void MainWindow::updateVolume()
+{
+    const QString percent = QStringLiteral("%1 %").arg(volume_->value());
+    volumeValue_->setText(percent);
+    volume_->setAccessibleDescription(percent);
 }
 
 QPixmap MainWindow::playerFallback() const
@@ -752,7 +918,7 @@ QPixmap MainWindow::playerFallback() const
 
 void MainWindow::updatePlayerCover()
 {
-    const QPixmap cover = covers_->pixmap(player_->getCoverUrl(), 80);
+    const QPixmap cover = player_->getPlaying() ? covers_->pixmap(player_->getCoverUrl(), 80) : QPixmap();
     playerCover_->setPixmap(cover.isNull() ? playerFallback() : cover);
 }
 
@@ -761,7 +927,19 @@ void MainWindow::updatePlaying()
     const bool playing = player_->getPlaying();
     playStop_->setIcon(playing ? themedIcon(this, "media-playback-stop", QStyle::SP_MediaStop)
                                : themedIcon(this, "media-playback-start", QStyle::SP_MediaPlay));
+    playStop_->setAccessibleName(playing ? QStringLiteral("Wiedergabe stoppen") : QStringLiteral("Wiedergabe starten"));
+    playStop_->setAccessibleDescription(playing ? QStringLiteral("Aktuelle Wiedergabe stoppen") : QStringLiteral("Ausgewählten Kanal wiedergeben"));
+    playerTitle_->setText(playing ? player_->getTitle() : QStringLiteral("Nicht spielend"));
+    playerArtist_->setText(playing ? player_->getArtist() : QString());
+    if (playing) {
+        statusTimer_->start();
+    } else {
+        statusTimer_->stop();
+    }
     trayToggle_->setText(playing ? QStringLiteral("Stop") : QStringLiteral("Start"));
+    updatePlayerCover();
+    updatePlayerStatus();
+    view_->viewport()->update();
 }
 
 void MainWindow::notifyTitleChanged()
@@ -795,6 +973,7 @@ void MainWindow::saveSettings()
     QSettings settings;
     settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
     settings.setValue(QStringLiteral("window/splitter"), splitter_->saveState());
+    settings.setValue(QStringLiteral("window/showsHeader"), showsView_->header()->saveState());
     settings.setValue(QStringLiteral("window/details"), detailsEnabled_);
     settings.setValue(QStringLiteral("window/sidebar"), !navigation_->isHidden());
     settings.setValue(QStringLiteral("window/tab"), tabs_->currentIndex());
@@ -803,6 +982,24 @@ void MainWindow::saveSettings()
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
+    if (event->type() == QEvent::KeyPress) {
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if (key->key() == Qt::Key_Space && !key->isAutoRepeat() && QApplication::activeWindow() == this
+            && QApplication::focusWidget() != search_) {
+            player_->toggle();
+            return true;
+        }
+        if (watched == view_ && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+            const int channel = currentChannelIndex();
+            if (channel >= 0) {
+                player_->play(channel);
+                return true;
+            }
+        }
+    }
+    if (watched == showsContent_ && event->type() == QEvent::Resize) {
+        updateShowColumnWidths();
+    }
     if (watched == view_->viewport()) {
         if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease) {
             const auto* mouse = static_cast<QMouseEvent*>(event);

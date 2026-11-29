@@ -13,6 +13,10 @@ enum Role {
     Header,
     Group,
     ChannelIndex,
+    TitleState = 272,
+    TitleLoading = 0,
+    TitleLoaded = 1,
+    TitleUnavailable = 2,
 };
 }
 

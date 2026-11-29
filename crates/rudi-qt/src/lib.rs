@@ -45,6 +45,8 @@ pub mod qobject {
         #[qproperty(QString, cover_url, cxx_name = "coverUrl")]
         #[qproperty(i32, volume, READ, WRITE = set_volume, NOTIFY)]
         #[qproperty(QString, status)]
+        #[qproperty(QString, quality)]
+        #[qproperty(i64, track_started, cxx_name = "trackStarted")]
         #[qproperty(QString, detail_name, cxx_name = "detailName")]
         #[qproperty(QString, detail_description, cxx_name = "detailDescription")]
         #[qproperty(QString, detail_tempo, cxx_name = "detailTempo")]
@@ -227,6 +229,17 @@ const SHOW_LIVE_ROLE: i32 = 268;
 const SHOW_HEADER_ROLE: i32 = 269;
 const SHOW_INDEX_ROLE: i32 = 270;
 const SHOW_CHANNEL_INDEX_ROLE: i32 = 271;
+const TITLE_STATE_ROLE: i32 = 272;
+const ACCESSIBLE_TEXT_ROLE: i32 = 11;
+
+fn quality_label(quality: &str) -> String {
+    match quality {
+        "premium_high" => "MP3 320 kbit/s".to_string(),
+        "premium" => "AAC 128 kbit/s".to_string(),
+        "premium_medium" => "AAC 64 kbit/s".to_string(),
+        other => other.to_string(),
+    }
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -240,6 +253,7 @@ struct RowSnapshot {
     name: String,
     description: String,
     title: String,
+    title_state: i32,
     cover_url: String,
     favorite: bool,
     playing: bool,
@@ -277,6 +291,8 @@ struct PlayerSnapshot {
     cover_url: String,
     volume: i32,
     status: String,
+    quality: String,
+    track_started: i64,
     details: DetailSnapshot,
     channel: DetailSnapshot,
 }
@@ -297,6 +313,7 @@ impl Snapshot {
                 shows: Vec::new(),
                 player: PlayerSnapshot {
                     status: runtime.startup_error.clone(),
+                    quality: quality_label(&runtime.quality),
                     ..PlayerSnapshot::default()
                 },
             };
@@ -338,6 +355,15 @@ impl Snapshot {
                                 .map(|track| track.display())
                         })
                         .unwrap_or_default();
+                    let title_state = if !title.is_empty() {
+                        1
+                    } else if session.history_failed.contains(&channel.id)
+                        || session.history.contains_key(&channel.id)
+                    {
+                        2
+                    } else {
+                        0
+                    };
                     let cover_url = if playing_channel == Some(*index) {
                         session
                             .now_playing()
@@ -351,6 +377,7 @@ impl Snapshot {
                         name: channel.name.clone(),
                         description: session.desc(channel).to_string(),
                         title,
+                        title_state,
                         cover_url: cover_url.unwrap_or_default(),
                         favorite: session.state.favorites.contains(&channel.key),
                         playing: playing_channel == Some(*index),
@@ -389,6 +416,7 @@ impl Snapshot {
                     String::new()
                 }
             });
+        let now = rudi_core::nowplaying::unix_now();
         let shows = session
             .show_rows()
             .0
@@ -405,16 +433,17 @@ impl Snapshot {
                 Row::Show(show_index) => {
                     let show = session.shows.get(*show_index)?;
                     let channel_index = session.show_channel(*show_index)?;
+                    let live = show.next_start > 0 && show.next_start <= now && now < show.next_end;
                     Some(ShowRowSnapshot {
                         key: format!("show:{}:{}", show.slug, show.channel_id),
                         name: show.name.clone(),
-                        time: if show.live {
+                        time: if live {
                             "LIVE".to_string()
                         } else {
                             rudi_core::hm(show.next_start)
                         },
                         channel: session.channels.get(channel_index)?.name.clone(),
-                        live: show.live,
+                        live,
                         header: false,
                         show_index: *show_index as i32,
                         channel_index: channel_index as i32,
@@ -430,7 +459,11 @@ impl Snapshot {
                 .get(show_index)
                 .map(|show| DetailSnapshot {
                     name: show.name.clone(),
-                    description: session.show_desc.get(&show.slug).cloned().unwrap_or_default(),
+                    description: session
+                        .show_desc
+                        .get(&show.slug)
+                        .cloned()
+                        .unwrap_or_default(),
                     ..DetailSnapshot::default()
                 })
                 .unwrap_or_default()
@@ -499,6 +532,11 @@ impl Snapshot {
                 cover_url,
                 volume: session.state.volume as i32,
                 status,
+                quality: quality_label(&session.cfg.quality),
+                track_started: session
+                    .playing
+                    .as_ref()
+                    .map_or(0, |playing| playing.heard_start),
                 details,
                 channel,
             },
@@ -510,6 +548,7 @@ struct ModelRow {
     name: QString,
     description: QString,
     title: QString,
+    title_state: i32,
     cover_url: QString,
     favorite: bool,
     playing: bool,
@@ -524,6 +563,7 @@ impl From<RowSnapshot> for ModelRow {
             name: QString::from(&row.name),
             description: QString::from(&row.description),
             title: QString::from(&row.title),
+            title_state: row.title_state,
             cover_url: QString::from(&row.cover_url),
             favorite: row.favorite,
             playing: row.playing,
@@ -619,6 +659,8 @@ pub struct PlayerControllerRust {
     cover_url: QString,
     volume: i32,
     status: QString,
+    quality: QString,
+    track_started: i64,
     detail_name: QString,
     detail_description: QString,
     detail_tempo: QString,
@@ -633,6 +675,7 @@ pub struct PlayerControllerRust {
 struct Runtime {
     session: Arc<Mutex<Option<Session>>>,
     startup_error: String,
+    quality: String,
     model_thread: Mutex<Option<cxx_qt::CxxQtThread<qobject::ChannelModel>>>,
     show_thread: Mutex<Option<cxx_qt::CxxQtThread<qobject::ShowModel>>>,
     player_thread: Mutex<Option<cxx_qt::CxxQtThread<qobject::PlayerController>>>,
@@ -657,6 +700,7 @@ impl Runtime {
         if selftest || config.listen_key.is_empty() {
             config.autoplay = false;
         }
+        let quality = config.quality.clone();
 
         let mut state = State::load();
         if selftest {
@@ -674,6 +718,7 @@ impl Runtime {
                 return Arc::new(Self {
                     session: Arc::new(Mutex::new(None)),
                     startup_error: error.to_string(),
+                    quality,
                     model_thread: Mutex::new(None),
                     show_thread: Mutex::new(None),
                     player_thread: Mutex::new(None),
@@ -688,6 +733,7 @@ impl Runtime {
         let runtime = Arc::new(Self {
             session: Arc::new(Mutex::new(session)),
             startup_error,
+            quality,
             model_thread: Mutex::new(None),
             show_thread: Mutex::new(None),
             player_thread: Mutex::new(None),
@@ -808,22 +854,25 @@ impl Runtime {
                 .map(|(row, (old, new))| {
                     let mut roles = Vec::new();
                     if old.name != new.name {
-                        roles.extend([0, NAME_ROLE]);
+                        roles.extend([0, NAME_ROLE, ACCESSIBLE_TEXT_ROLE]);
                     }
                     if old.description != new.description {
                         roles.push(DESCRIPTION_ROLE);
                     }
                     if old.title != new.title {
-                        roles.push(TITLE_ROLE);
+                        roles.extend([TITLE_ROLE, ACCESSIBLE_TEXT_ROLE]);
+                    }
+                    if old.title_state != new.title_state {
+                        roles.extend([TITLE_STATE_ROLE, ACCESSIBLE_TEXT_ROLE]);
                     }
                     if old.cover_url != new.cover_url {
                         roles.push(COVER_URL_ROLE);
                     }
                     if old.favorite != new.favorite {
-                        roles.push(FAVORITE_ROLE);
+                        roles.extend([FAVORITE_ROLE, ACCESSIBLE_TEXT_ROLE]);
                     }
                     if old.playing != new.playing {
-                        roles.push(PLAYING_ROLE);
+                        roles.extend([PLAYING_ROLE, ACCESSIBLE_TEXT_ROLE]);
                     }
                     if old.channel_index != new.channel_index {
                         roles.push(CHANNEL_INDEX_ROLE);
@@ -923,6 +972,12 @@ impl Runtime {
             .set_status(QString::from(&snapshot.status));
         controller
             .as_mut()
+            .set_quality(QString::from(&snapshot.quality));
+        controller
+            .as_mut()
+            .set_track_started(snapshot.track_started);
+        controller
+            .as_mut()
             .set_detail_name(QString::from(&snapshot.details.name));
         controller
             .as_mut()
@@ -980,7 +1035,33 @@ impl qobject::ChannelModel {
         match role {
             0 | NAME_ROLE => QVariant::from(&channel.name),
             3 | DESCRIPTION_ROLE => QVariant::from(&channel.description),
+            ACCESSIBLE_TEXT_ROLE if !channel.header => {
+                let title = if channel.title.is_empty() {
+                    match channel.title_state {
+                        0 => "Lädt …".to_string(),
+                        _ => "Titel nicht verfügbar".to_string(),
+                    }
+                } else {
+                    channel.title.to_string()
+                };
+                QVariant::from(&QString::from(format!(
+                    "{}, {}, {}, {}",
+                    channel.name,
+                    title,
+                    if channel.favorite {
+                        "Favorit"
+                    } else {
+                        "kein Favorit"
+                    },
+                    if channel.playing {
+                        "läuft gerade"
+                    } else {
+                        "läuft nicht"
+                    }
+                )))
+            }
             TITLE_ROLE => QVariant::from(&channel.title),
+            TITLE_STATE_ROLE => QVariant::from(&channel.title_state),
             COVER_URL_ROLE => QVariant::from(&channel.cover_url),
             FAVORITE_ROLE => QVariant::from(&channel.favorite),
             PLAYING_ROLE => QVariant::from(&channel.playing),
@@ -996,6 +1077,7 @@ impl qobject::ChannelModel {
         roles.insert(NAME_ROLE, QByteArray::from("name"));
         roles.insert(DESCRIPTION_ROLE, QByteArray::from("description"));
         roles.insert(TITLE_ROLE, QByteArray::from("title"));
+        roles.insert(TITLE_STATE_ROLE, QByteArray::from("titleState"));
         roles.insert(COVER_URL_ROLE, QByteArray::from("coverUrl"));
         roles.insert(FAVORITE_ROLE, QByteArray::from("favorite"));
         roles.insert(PLAYING_ROLE, QByteArray::from("playing"));

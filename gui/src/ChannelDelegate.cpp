@@ -49,10 +49,46 @@ QRect ChannelDelegate::starRect(const QRect& row)
     return QRect(content.right() - 23, content.top() + (content.height() - 24) / 2, 24, 24);
 }
 
-QColor ChannelDelegate::starColor(const QPalette& palette)
+QColor ChannelDelegate::starColor(const QPalette&)
 {
-    const QColor highlight = palette.color(QPalette::Highlight);
-    return highlight.lightness() < 215 && highlight.saturation() > 35 ? highlight : QColor(QStringLiteral("#f5b301"));
+    return QColor(QStringLiteral("#f5b301"));
+}
+
+QColor ChannelDelegate::starOutlineColor(const QPalette& palette, bool favorite)
+{
+    if (favorite) {
+        return QColor(QStringLiteral("#b98700"));
+    }
+    QColor outline = palette.color(QPalette::PlaceholderText);
+    outline.setAlpha(255);
+    if (contrastRatio(outline, palette.color(QPalette::Window)) < 3.0) {
+        outline = palette.color(QPalette::WindowText);
+    }
+    return outline;
+}
+
+double ChannelDelegate::contrastRatio(const QColor& first, const QColor& second)
+{
+    auto luminance = [](const QColor& color) {
+        auto channel = [](qreal value) {
+            return value <= 0.04045 ? value / 12.92 : qPow((value + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * channel(color.redF()) + 0.7152 * channel(color.greenF()) + 0.0722 * channel(color.blueF());
+    };
+    const qreal a = luminance(first);
+    const qreal b = luminance(second);
+    return (qMax(a, b) + 0.05) / (qMin(a, b) + 0.05);
+}
+
+QString ChannelDelegate::titleText(const QModelIndex& index)
+{
+    const QString title = index.data(ChannelRoles::Title).toString();
+    if (!title.isEmpty()) {
+        return title;
+    }
+    return index.data(ChannelRoles::TitleState).toInt() == ChannelRoles::TitleLoading
+        ? QStringLiteral("Lädt …")
+        : QStringLiteral("Titel nicht verfügbar");
 }
 
 void ChannelDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const
@@ -86,20 +122,22 @@ void ChannelDelegate::paint(QPainter* painter, const QStyleOptionViewItem& optio
     }
 
     const QRect starRect = ChannelDelegate::starRect(option.rect);
+    const bool playing = index.data(ChannelRoles::Playing).toBool();
+    if (playing) {
+        painter->fillRect(option.rect.left(), option.rect.top(), 3, option.rect.height(),
+            option.palette.color(colorGroup, QPalette::Highlight));
+    }
+
     const bool favorite = index.data(ChannelRoles::Favorite).toBool();
     painter->setRenderHint(QPainter::Antialiasing, true);
-    QColor outline = option.palette.color(colorGroup, textRole);
-    if (!favorite) {
-        outline.setAlpha(140);
-    }
-    painter->setPen(QPen(outline, 1.5));
+    painter->setPen(QPen(starOutlineColor(option.palette, favorite), 1.5));
     painter->setBrush(favorite ? QBrush(starColor(option.palette)) : Qt::NoBrush);
     painter->drawPath(starPath(starRect));
 
     painter->setRenderHint(QPainter::Antialiasing, false);
     painter->setPen(option.palette.color(colorGroup, textRole));
     int right = starRect.left() - margin;
-    if (index.data(ChannelRoles::Playing).toBool()) {
+    if (playing) {
         const QRect playingRect(right - 24, starRect.top(), 24, 24);
         playing_.paint(painter, playingRect, Qt::AlignCenter);
         right = playingRect.left() - margin;
@@ -109,8 +147,15 @@ void ChannelDelegate::paint(QPainter* painter, const QStyleOptionViewItem& optio
     const QFontMetrics metrics(option.font);
     const QRect nameRect(textLeft, content.top(), qMax(0, right - textLeft), metrics.height());
     const QRect titleRect(textLeft, nameRect.bottom() + 2, nameRect.width(), metrics.height());
+    QFont nameFont(option.font);
+    nameFont.setBold(playing);
+    painter->setFont(nameFont);
     painter->drawText(nameRect, Qt::AlignVCenter | Qt::AlignLeft, index.data(ChannelRoles::Name).toString());
-    painter->drawText(titleRect, Qt::AlignVCenter | Qt::AlignLeft, index.data(ChannelRoles::Title).toString());
+    painter->setFont(option.font);
+    if (index.data(ChannelRoles::Title).toString().isEmpty()) {
+        painter->setPen(option.palette.color(colorGroup, QPalette::PlaceholderText));
+    }
+    painter->drawText(titleRect, Qt::AlignVCenter | Qt::AlignLeft, titleText(index));
     painter->restore();
 }
 

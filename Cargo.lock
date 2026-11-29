@@ -2578,7 +2578,7 @@ dependencies = [
 
 [[package]]
 name = "rudi-core"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2596,7 +2596,7 @@ dependencies = [
 
 [[package]]
 name = "rudi-tui"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "rudi_qt"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "cxx",
  "cxx-qt",

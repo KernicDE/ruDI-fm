@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -141,6 +141,7 @@ pub struct Session {
     pub loading: bool,
     pub shows_loading: bool,
     pub history: HashMap<u64, (Instant, Vec<Track>)>,
+    pub history_failed: HashSet<u64>,
     history_pending: Option<u64>,
     history_all_cursor: usize,
     history_all_at: Instant,
@@ -204,6 +205,7 @@ impl Session {
             loading: true,
             shows_loading: true,
             history: HashMap::new(),
+            history_failed: HashSet::new(),
             history_pending: None,
             history_all_cursor: 0,
             history_all_at: Instant::now(),
@@ -308,11 +310,18 @@ impl Session {
             q.split_whitespace().all(|w| hay.contains(w))
         };
         let mut rows = Vec::new();
-        let mut live: Vec<usize> = (0..self.shows.len()).filter(|&i| self.shows[i].live && self.show_channel(i).is_some() && hit(i)).collect();
+        if self.shows_loading {
+            rows.push(Row::Header(tr("Shows werden geladen …", "Loading shows …").to_string()));
+            return (rows, 1);
+        }
+        let is_live = |show: &Show| show.next_start > 0 && show.next_start <= now && now < show.next_end;
+        let mut live: Vec<usize> = (0..self.shows.len()).filter(|&i| is_live(&self.shows[i]) && self.show_channel(i).is_some() && hit(i)).collect();
         live.sort_by_key(|&i| self.shows[i].name.to_lowercase());
         if !live.is_empty() {
             rows.push(Row::Header(tr("Jetzt live", "Live now").to_string()));
             rows.extend(live.into_iter().map(Row::Show));
+        } else if !self.shows.is_empty() {
+            rows.push(Row::Header(tr("Gerade läuft keine Show", "No show is currently live").to_string()));
         }
         let plan_start = rows.len();
         let mut plan: Vec<usize> = (0..self.shows.len())
@@ -602,7 +611,8 @@ impl Session {
             return;
         }
         self.history_pending = Some(channel_id);
-        spawn(&self.tx, move || AppEvent::History(channel_id, api::fetch_history(channel_id).unwrap_or_default()));
+        self.history_failed.remove(&channel_id);
+        spawn(&self.tx, move || AppEvent::History(channel_id, api::fetch_history(channel_id).map_err(|e| e.to_string())));
     }
 
     fn try_match_track(&mut self) {
@@ -700,12 +710,18 @@ impl Session {
                 self.loading = false;
                 self.set_status(format!("{} {e}", tr("Kanalliste nicht ladbar:", "Could not load channels:")));
             }
-            AppEvent::History(id, tracks) => {
+            AppEvent::History(id, result) => {
                 if self.history_pending == Some(id) {
                     self.history_pending = None;
                 }
-                if !tracks.is_empty() {
-                    self.history.insert(id, (Instant::now(), tracks));
+                match result {
+                    Ok(tracks) => {
+                        self.history_failed.remove(&id);
+                        self.history.insert(id, (Instant::now(), tracks));
+                    }
+                    Err(_) => {
+                        self.history_failed.insert(id);
+                    }
                 }
                 if self.playing.as_ref().is_some_and(|p| self.channels[p.channel].id == id) {
                     self.try_match_track();

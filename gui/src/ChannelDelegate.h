@@ -13,6 +13,9 @@ public:
     explicit ChannelDelegate(CoverCache* covers, QObject* parent = nullptr);
     static QRect starRect(const QRect& row);
     static QColor starColor(const QPalette& palette);
+    static QColor starOutlineColor(const QPalette& palette, bool favorite);
+    static double contrastRatio(const QColor& first, const QColor& second);
+    static QString titleText(const QModelIndex& index);
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
 

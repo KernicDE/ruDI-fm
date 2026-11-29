@@ -18,7 +18,7 @@ pub enum AppEvent {
     Channels(Result<Vec<Channel>, String>),
     Shows(Result<Vec<Show>, String>),
     ShowDesc(String, String),
-    History(u64, Vec<Track>),
+    History(u64, Result<Vec<Track>, String>),
     Streams(String, Result<Vec<String>, String>),
     Player(PlayerEvent),
     Media(souvlaki::MediaControlEvent),

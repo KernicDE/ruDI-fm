@@ -24,6 +24,11 @@ bool ShowFilterModel::filterAcceptsRow(int sourceRow, const QModelIndex& sourceP
     if (!index.data(ShowRoles::Header).toBool()) {
         return acceptsShow(index);
     }
+    const QString name = index.data(ShowRoles::Name).toString();
+    if (terms_.isEmpty()
+        && (name == QStringLiteral("Gerade läuft keine Show") || name == QStringLiteral("Shows werden geladen …"))) {
+        return true;
+    }
 
     const int count = sourceModel()->rowCount(sourceParent);
     for (int row = sourceRow + 1; row < count; ++row) {
