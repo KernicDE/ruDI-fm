@@ -274,6 +274,22 @@ impl Session {
         }
     }
 
+    pub fn request_show_description(&mut self, show: usize) {
+        let Some(sh) = self.shows.get(show) else { return };
+        if self.show_desc.contains_key(&sh.slug)
+            || self.show_desc_pending.as_ref() == Some(&sh.slug)
+            || sh.slug.is_empty()
+        {
+            return;
+        }
+        let slug = sh.slug.clone();
+        self.show_desc_pending = Some(slug.clone());
+        spawn(&self.tx, move || {
+            let text = api::fetch_show_description(&slug).unwrap_or_default();
+            AppEvent::ShowDesc(slug, text)
+        });
+    }
+
     pub fn show_channel(&self, show: usize) -> Option<usize> {
         let id = self.shows.get(show)?.channel_id;
         self.channels.iter().position(|c| c.id == id)
@@ -836,18 +852,14 @@ impl Session {
             }
         }
 
-        if self.selected_at.elapsed() > SELECT_DEBOUNCE
-            && let Some(sh) = self.selected_show()
-            && !self.show_desc.contains_key(&sh.slug)
-            && self.show_desc_pending.as_ref() != Some(&sh.slug)
-            && !sh.slug.is_empty()
-        {
-            let slug = sh.slug.clone();
-            self.show_desc_pending = Some(slug.clone());
-            spawn(&self.tx, move || {
-                let text = api::fetch_show_description(&slug).unwrap_or_default();
-                AppEvent::ShowDesc(slug, text)
-            });
+        if self.selected_at.elapsed() > SELECT_DEBOUNCE {
+            let show = match self.selected.and_then(|i| self.rows.get(i)) {
+                Some(Row::Show(show)) => Some(*show),
+                _ => None,
+            };
+            if let Some(show) = show {
+                self.request_show_description(show);
+            }
         }
 
         let np = self.now_playing();

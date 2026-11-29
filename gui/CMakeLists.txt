@@ -42,7 +42,10 @@ add_executable(rudi-fm-gui
     src/MainWindow.cpp
     src/ChannelDelegate.cpp
     src/ChannelFilterModel.cpp
+    src/ShowFilterModel.cpp
     src/CoverCache.cpp
+    src/ElidedLabel.cpp
+    src/VisualizerWidget.cpp
 )
 target_link_libraries(rudi-fm-gui PRIVATE rudi_qt Qt6::Widgets)
 if(WITH_KF6)

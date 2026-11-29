@@ -50,6 +50,10 @@ pub mod qobject {
         #[qproperty(QString, detail_tempo, cxx_name = "detailTempo")]
         #[qproperty(QString, detail_artists, cxx_name = "detailArtists")]
         #[qproperty(QString, detail_history, cxx_name = "detailHistory")]
+        #[qproperty(QString, channel_name, cxx_name = "channelName")]
+        #[qproperty(QString, channel_description, cxx_name = "channelDescription")]
+        #[qproperty(QString, channel_tempo, cxx_name = "channelTempo")]
+        #[qproperty(QString, channel_artists, cxx_name = "channelArtists")]
         type PlayerController = super::PlayerControllerRust;
 
         #[qobject]
@@ -120,6 +124,10 @@ pub mod qobject {
 
         #[qinvokable]
         fn select(self: Pin<&mut PlayerController>, row: i32);
+
+        #[qinvokable]
+        #[cxx_name = "selectShow"]
+        fn select_show(self: Pin<&mut PlayerController>, row: i32);
 
         #[qinvokable]
         fn shutdown(self: Pin<&mut PlayerController>);
@@ -270,6 +278,7 @@ struct PlayerSnapshot {
     volume: i32,
     status: String,
     details: DetailSnapshot,
+    channel: DetailSnapshot,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -414,32 +423,61 @@ impl Snapshot {
                 Row::Channel(_) => None,
             })
             .collect();
-        let detail_channel = *lock(&runtime.detail_channel);
-        let details = detail_channel
+        let detail_show = *lock(&runtime.detail_show);
+        let details = if let Some(show_index) = detail_show {
+            session
+                .shows
+                .get(show_index)
+                .map(|show| DetailSnapshot {
+                    name: show.name.clone(),
+                    description: session.show_desc.get(&show.slug).cloned().unwrap_or_default(),
+                    ..DetailSnapshot::default()
+                })
+                .unwrap_or_default()
+        } else {
+            lock(&runtime.detail_channel)
+                .or_else(|| session.selected_channel())
+                .and_then(|index| {
+                    let channel = session.channels.get(index)?;
+                    let info = session.info(channel);
+                    let history = session
+                        .history
+                        .get(&channel.id)
+                        .map(|(_, tracks)| {
+                            tracks
+                                .iter()
+                                .take(30)
+                                .map(|track| {
+                                    format!(
+                                        "{} {}  {}",
+                                        rudi_core::date(track.started),
+                                        rudi_core::hm(track.started),
+                                        track.display()
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .filter(|history| !history.is_empty())
+                        .unwrap_or_else(|| "Lade Titelverlauf …".to_string());
+                    Some(DetailSnapshot {
+                        name: channel.name.clone(),
+                        description: session.desc(channel).to_string(),
+                        tempo: info.map(|info| info.tempo.clone()).unwrap_or_default(),
+                        artists: info
+                            .map(|info| info.artists.clone())
+                            .unwrap_or_else(|| channel.artists.join(", ")),
+                        history,
+                    })
+                })
+                .unwrap_or_default()
+        };
+        let channel = playing_channel
+            .or_else(|| *lock(&runtime.detail_channel))
             .or_else(|| session.selected_channel())
             .and_then(|index| {
                 let channel = session.channels.get(index)?;
                 let info = session.info(channel);
-                let history = session
-                    .history
-                    .get(&channel.id)
-                    .map(|(_, tracks)| {
-                        tracks
-                            .iter()
-                            .take(30)
-                            .map(|track| {
-                                format!(
-                                    "{} {}  {}",
-                                    rudi_core::date(track.started),
-                                    rudi_core::hm(track.started),
-                                    track.display()
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                    .filter(|history| !history.is_empty())
-                    .unwrap_or_else(|| "Lade Titelverlauf …".to_string());
                 Some(DetailSnapshot {
                     name: channel.name.clone(),
                     description: session.desc(channel).to_string(),
@@ -447,7 +485,7 @@ impl Snapshot {
                     artists: info
                         .map(|info| info.artists.clone())
                         .unwrap_or_else(|| channel.artists.join(", ")),
-                    history,
+                    history: String::new(),
                 })
             })
             .unwrap_or_default();
@@ -462,6 +500,7 @@ impl Snapshot {
                 volume: session.state.volume as i32,
                 status,
                 details,
+                channel,
             },
         }
     }
@@ -585,6 +624,10 @@ pub struct PlayerControllerRust {
     detail_tempo: QString,
     detail_artists: QString,
     detail_history: QString,
+    channel_name: QString,
+    channel_description: QString,
+    channel_tempo: QString,
+    channel_artists: QString,
 }
 
 struct Runtime {
@@ -594,6 +637,7 @@ struct Runtime {
     show_thread: Mutex<Option<cxx_qt::CxxQtThread<qobject::ShowModel>>>,
     player_thread: Mutex<Option<cxx_qt::CxxQtThread<qobject::PlayerController>>>,
     detail_channel: Mutex<Option<usize>>,
+    detail_show: Mutex<Option<usize>>,
     previous: Mutex<Snapshot>,
     stopping: AtomicBool,
 }
@@ -634,6 +678,7 @@ impl Runtime {
                     show_thread: Mutex::new(None),
                     player_thread: Mutex::new(None),
                     detail_channel: Mutex::new(None),
+                    detail_show: Mutex::new(None),
                     previous: Mutex::new(Snapshot::default()),
                     stopping: AtomicBool::new(false),
                 });
@@ -647,6 +692,7 @@ impl Runtime {
             show_thread: Mutex::new(None),
             player_thread: Mutex::new(None),
             detail_channel: Mutex::new(None),
+            detail_show: Mutex::new(None),
             previous: Mutex::new(Snapshot::default()),
             stopping: AtomicBool::new(false),
         });
@@ -890,6 +936,18 @@ impl Runtime {
         controller
             .as_mut()
             .set_detail_history(QString::from(&snapshot.details.history));
+        controller
+            .as_mut()
+            .set_channel_name(QString::from(&snapshot.channel.name));
+        controller
+            .as_mut()
+            .set_channel_description(QString::from(&snapshot.channel.description));
+        controller
+            .as_mut()
+            .set_channel_tempo(QString::from(&snapshot.channel.tempo));
+        controller
+            .as_mut()
+            .set_channel_artists(QString::from(&snapshot.channel.artists));
         controller.as_mut().rust_mut().volume = snapshot.volume;
         controller.as_mut().volume_changed();
     }
@@ -1154,7 +1212,22 @@ impl qobject::PlayerController {
             };
             if session.channels.get(channel).is_some() {
                 *lock(&runtime.detail_channel) = Some(channel);
+                *lock(&runtime.detail_show) = None;
                 session.select_channel(channel);
+            }
+        });
+    }
+
+    pub fn select_show(self: Pin<&mut Self>, row: i32) {
+        let runtime = self.runtime();
+        runtime.with_session(|session| {
+            let Ok(show) = usize::try_from(row) else {
+                return;
+            };
+            if session.shows.get(show).is_some() {
+                *lock(&runtime.detail_channel) = None;
+                *lock(&runtime.detail_show) = Some(show);
+                session.request_show_description(show);
             }
         });
     }

@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=ruDI.FM
+Name=ruDI.FM Qt
 GenericName=DI.FM Radio
 Comment=Qt-Player für DI.FM Premium
 Exec=rudi-fm-gui
-Icon=radio
+Icon=rudi-fm
 Terminal=false
 Categories=AudioVideo;Audio;Player;
 Keywords=radio;di.fm;musik;stream;

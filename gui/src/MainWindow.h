@@ -6,7 +6,9 @@
 class CoverCache;
 class ChannelFilterModel;
 class ChannelModel;
+class ElidedLabel;
 class PlayerController;
+class ShowFilterModel;
 class ShowModel;
 class QAction;
 class QCloseEvent;
@@ -19,6 +21,7 @@ class QSlider;
 class QSplitter;
 class QStackedWidget;
 class QStringListModel;
+class QTabBar;
 class QToolButton;
 class QTreeView;
 #ifdef WITH_KF6
@@ -45,11 +48,15 @@ private:
     void setupMenus();
     void setupTray();
     void setupShortcuts();
+    void switchTab(int index);
     void refreshCategories();
     void selectFirstChannel();
+    void selectFirstShow();
     void updateEmptyState();
     void updateShowSpans();
     void updateDetails();
+    void updateDetailsVisibility();
+    void updatePlayerChannel();
     void updatePlayerCover();
     void updatePlaying();
     void notifyTitleChanged();
@@ -64,7 +71,9 @@ private:
     PlayerController* player_;
     CoverCache* covers_;
     ChannelFilterModel* proxy_;
+    ShowFilterModel* showsProxy_;
     QStringListModel* categories_;
+    QTabBar* tabs_;
     QListView* navigation_;
     QTreeView* view_;
     QTreeView* showsView_;
@@ -78,16 +87,20 @@ private:
     QLabel* detailDescription_;
     QLabel* detailTempo_;
     QLabel* detailArtists_;
+    QLabel* detailHistoryLabel_;
     QPlainTextEdit* detailHistory_;
     QLabel* playerCover_;
-    QLabel* playerTitle_;
-    QLabel* playerArtist_;
+    ElidedLabel* playerChannelName_;
+    ElidedLabel* playerTitle_;
+    ElidedLabel* playerArtist_;
+    ElidedLabel* playerChannelInfo_;
     QToolButton* playStop_;
     QSlider* volume_;
     QAction* sidebarToggle_;
     QAction* trayToggle_;
     QAction* notificationsToggle_;
     QString lastNotifiedTitle_;
+    bool detailsEnabled_ = true;
 #ifdef WITH_KF6
     KStatusNotifierItem* tray_ = nullptr;
 #else

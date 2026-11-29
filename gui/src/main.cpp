@@ -1,21 +1,37 @@
 #include "ChannelDelegate.h"
 #include "ChannelFilterModel.h"
 #include "CoverCache.h"
+#include "ElidedLabel.h"
 #include "MainWindow.h"
 #include "Roles.h"
+#include "ShowFilterModel.h"
 #include "rudi_qt/src/lib.cxxqt.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDebug>
+#include <QtCore/QDir>
 #include <QtCore/QItemSelectionModel>
 #include <QtCore/QPersistentModelIndex>
 #include <QtCore/QSettings>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
 #include <QtGui/QAction>
+#include <QtGui/QIcon>
+#include <QtGui/QImage>
 #include <QtGui/QMouseEvent>
+#include <QtGui/QPainter>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QDockWidget>
+#include <QtWidgets/QLabel>
+#include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListView>
+#include <QtWidgets/QPlainTextEdit>
+#include <QtWidgets/QScrollArea>
+#include <QtWidgets/QStackedWidget>
+#include <QtWidgets/QStyle>
+#include <QtWidgets/QStyleOption>
+#include <QtWidgets/QTabBar>
+#include <QtWidgets/QToolButton>
 #include <QtWidgets/QTreeView>
 
 #include <cstdio>
@@ -86,8 +102,48 @@ private:
         auto* navigation = window_.findChild<QListView*>(QStringLiteral("sidebar"));
         auto* sidebarToggle = window_.findChild<QAction*>(QStringLiteral("sidebarToggle"));
         auto* view = window_.findChild<QTreeView*>(QStringLiteral("channelView"));
-        if (navigation == nullptr || sidebarToggle == nullptr || view == nullptr) {
-            finish(1, QStringLiteral("Kanalansicht oder Seitenleiste nicht gefunden"));
+        auto* tabs = window_.findChild<QTabBar*>(QStringLiteral("mainTabs"));
+        auto* pages = window_.findChild<QStackedWidget*>(QStringLiteral("mainPages"));
+        auto* showsView = window_.findChild<QTreeView*>(QStringLiteral("showsView"));
+        auto* search = window_.findChild<QLineEdit*>(QStringLiteral("search"));
+        auto* details = window_.findChild<QDockWidget*>(QStringLiteral("detailsDock"));
+        auto* detailsToggle = window_.findChild<QAction*>(QStringLiteral("detailsToggle"));
+        auto* playerName = window_.findChild<ElidedLabel*>(QStringLiteral("playerChannelName"));
+        if (navigation == nullptr || sidebarToggle == nullptr || view == nullptr || tabs == nullptr || pages == nullptr
+            || showsView == nullptr || search == nullptr || details == nullptr || detailsToggle == nullptr || playerName == nullptr) {
+            finish(1, QStringLiteral("Zentrale Widgets der Kanal-/Show-Ansicht nicht gefunden"));
+            return;
+        }
+        if (tabs->count() != 2 || tabs->tabText(0) != QStringLiteral("Kanäle") || tabs->tabText(1) != QStringLiteral("Shows")) {
+            finish(1, QStringLiteral("Haupt-Tabs Kanäle/Shows fehlen"));
+            return;
+        }
+        for (int row = 0; row < navigation->model()->rowCount(); ++row) {
+            if (navigation->model()->index(row, 0).data().toString() == QStringLiteral("Shows")) {
+                finish(1, QStringLiteral("Shows ist noch in der Genre-Seitenleiste enthalten"));
+                return;
+            }
+        }
+        if (!details->isVisibleTo(&window_) || !detailsToggle->isChecked()) {
+            finish(1, QStringLiteral("Detail-Dock ist bei frischen Einstellungen nicht sichtbar"));
+            return;
+        }
+        if (!playerName->font().bold()) {
+            finish(1, QStringLiteral("Kanalname in der Player-Leiste ist nicht fett"));
+            return;
+        }
+        tabs->setCurrentIndex(1);
+        QApplication::processEvents();
+        if (tabs->currentIndex() != 1 || pages->currentWidget() != showsView || !search->isEnabled()
+            || navigation->isVisibleTo(&window_) || !QSettings().value(QStringLiteral("window/tab")).toInt()) {
+            finish(1, QStringLiteral("Wechsel zum vollflächigen Shows-Tab fehlgeschlagen"));
+            return;
+        }
+        tabs->setCurrentIndex(0);
+        QApplication::processEvents();
+        if (tabs->currentIndex() != 0 || pages->currentWidget() == showsView || !navigation->isVisibleTo(&window_)
+            || !details->isVisibleTo(&window_) || QSettings().value(QStringLiteral("window/tab")).toInt() != 0) {
+            finish(1, QStringLiteral("Rückwechsel zum Kanäle-Tab fehlgeschlagen"));
             return;
         }
         if (!navigation->isVisibleTo(&window_) || !sidebarToggle->isChecked()) {
@@ -124,6 +180,30 @@ private:
             QApplication::processEvents();
         }
 
+        auto* detailName = window_.findChild<QLabel*>(QStringLiteral("detailName"));
+        auto* detailDescription = window_.findChild<QLabel*>(QStringLiteral("detailDescription"));
+        auto* detailTempo = window_.findChild<QLabel*>(QStringLiteral("detailTempo"));
+        auto* detailArtists = window_.findChild<QLabel*>(QStringLiteral("detailArtists"));
+        auto* detailHistory = window_.findChild<QPlainTextEdit*>(QStringLiteral("detailHistory"));
+        auto* detailScroll = window_.findChild<QScrollArea*>(QStringLiteral("detailsScroll"));
+        if (detailName == nullptr || detailDescription == nullptr || detailTempo == nullptr || detailArtists == nullptr
+            || detailHistory == nullptr || detailScroll == nullptr) {
+            finish(1, QStringLiteral("Detailfelder oder ScrollArea fehlen"));
+            return;
+        }
+        if (detailName->text() != player_.getDetailName() || detailDescription->text() != player_.getDetailDescription()
+            || detailDescription->text().isEmpty() || !detailDescription->wordWrap() || !detailTempo->wordWrap()
+            || !detailArtists->wordWrap() || detailHistory->toPlainText() != player_.getDetailHistory()
+            || detailHistory->lineWrapMode() != QPlainTextEdit::WidgetWidth || !detailScroll->widgetResizable()) {
+            finish(1, QStringLiteral("Kanaldetails werden nicht vollständig und umbrechend angezeigt"));
+            return;
+        }
+        if ((!player_.getDetailTempo().isEmpty() && (!detailTempo->isVisibleTo(&window_) || !detailTempo->text().contains(player_.getDetailTempo())))
+            || (!player_.getDetailArtists().isEmpty() && (!detailArtists->isVisibleTo(&window_) || !detailArtists->text().contains(player_.getDetailArtists())))) {
+            finish(1, QStringLiteral("Tempo oder Artists fehlen im sichtbaren Detail-Dock"));
+            return;
+        }
+
         const QRect rowRect = view->visualRect(channel);
         const QRect starRect = ChannelDelegate::starRect(rowRect);
         if (!rowRect.isValid() || !view->viewport()->rect().contains(starRect)) {
@@ -150,6 +230,37 @@ private:
 
         if (channel.data(ChannelRoles::Favorite).toBool()) {
             finish(1, QStringLiteral("Erste Kanalzeile startet trotz leerer Testfavoriten als Favorit"));
+            return;
+        }
+        auto renderedStarPixels = [&] {
+            QImage image(420, 64, QImage::Format_ARGB32_Premultiplied);
+            image.fill(view->palette().color(QPalette::Window));
+            QStyleOptionViewItem option;
+            option.rect = QRect(QPoint(0, 0), image.size());
+            option.palette = view->palette();
+            option.font = view->font();
+            option.state = QStyle::State_Enabled;
+            {
+                QPainter painter(&image);
+                view->itemDelegate()->paint(&painter, option, channel);
+            }
+            const QColor expected = ChannelDelegate::starColor(option.palette);
+            const QRect pixels = ChannelDelegate::starRect(option.rect);
+            int count = 0;
+            for (int y = pixels.top(); y <= pixels.bottom(); ++y) {
+                for (int x = pixels.left(); x <= pixels.right(); ++x) {
+                    const QColor actual = image.pixelColor(x, y);
+                    if (qAbs(actual.red() - expected.red()) <= 2 && qAbs(actual.green() - expected.green()) <= 2
+                        && qAbs(actual.blue() - expected.blue()) <= 2 && actual.alpha() > 240) {
+                        ++count;
+                    }
+                }
+            }
+            return count;
+        };
+        const int unfavoritePixels = renderedStarPixels();
+        if (unfavoritePixels > 4) {
+            finish(1, QStringLiteral("Nicht favorisierter Stern enthält %1 statt nahezu 0 Füllpixeln").arg(unfavoritePixels));
             return;
         }
         activations_ = 0;
@@ -180,6 +291,11 @@ private:
             finish(1, QStringLiteral("Erster Sternklick setzt Favorite-Rolle nicht auf true"));
             return;
         }
+        const int favoritePixels = renderedStarPixels();
+        if (favoritePixels <= 20) {
+            finish(1, QStringLiteral("Gefüllter Favoritenstern enthält nur %1 Sternfarben-Pixel").arg(favoritePixels));
+            return;
+        }
         if (!interactionUnchanged()) {
             const QModelIndexList selectedAfter = view->selectionModel()->selectedRows();
             finish(1, QStringLiteral("Erster Sternklick ändert Auswahl oder Wiedergabe: current %1->%2; selected %3/%4->%5/%6; playing %7->%8; activated %9")
@@ -198,7 +314,11 @@ private:
             finish(1, QStringLiteral("Zweiter Sternklick ändert Auswahl oder Wiedergabe"));
             return;
         }
-
+        clickStar();
+        if (!channel.data(ChannelRoles::Favorite).toBool()) {
+            finish(1, QStringLiteral("Favorit für den Screenshot konnte nicht erneut gesetzt werden"));
+            return;
+        }
         bool storedHidden = false;
         bool storedToggleUnchecked = false;
         {
@@ -223,6 +343,73 @@ private:
         maybeFinish();
     }
 
+    bool saveScreenshots(QString* error)
+    {
+        const QString directory = QStringLiteral("/tmp/claude-1000/-home-kernic-Development-ruDI-fm/636abe6d-fe71-4a21-8c02-36d9f0f7f785/scratchpad/shots");
+        if (!QDir().mkpath(directory)) {
+            *error = QStringLiteral("Screenshot-Verzeichnis konnte nicht angelegt werden");
+            return false;
+        }
+        auto* tabs = window_.findChild<QTabBar*>(QStringLiteral("mainTabs"));
+        auto* showsView = window_.findChild<QTreeView*>(QStringLiteral("showsView"));
+        auto* search = window_.findChild<QLineEdit*>(QStringLiteral("search"));
+        auto* name = window_.findChild<ElidedLabel*>(QStringLiteral("playerChannelName"));
+        auto* title = window_.findChild<ElidedLabel*>(QStringLiteral("playerTitle"));
+        auto* artist = window_.findChild<ElidedLabel*>(QStringLiteral("playerArtist"));
+        auto* info = window_.findChild<ElidedLabel*>(QStringLiteral("playerChannelInfo"));
+        auto* playStop = window_.findChild<QToolButton*>(QStringLiteral("playStop"));
+        if (tabs == nullptr || showsView == nullptr || search == nullptr || name == nullptr || title == nullptr || artist == nullptr
+            || info == nullptr || playStop == nullptr) {
+            *error = QStringLiteral("Player-Widgets für den Screenshot fehlen");
+            return false;
+        }
+
+        window_.resize(1100, 740);
+        tabs->setCurrentIndex(0);
+        QApplication::processEvents();
+        name->setText(player_.getChannelName().isEmpty() ? QStringLiteral("Selbsttestkanal") : player_.getChannelName());
+        title->setText(QStringLiteral("Laufender Selbsttest-Titel"));
+        artist->setText(QStringLiteral("Attrappen-Interpret"));
+        info->setText(QStringLiteral("Kanalbeschreibung für die laufende Wiedergabe\nTempo: 120 BPM\nTypische Artists: Testartist"));
+        playStop->setIcon(QIcon::fromTheme(QStringLiteral("media-playback-stop"), window_.style()->standardIcon(QStyle::SP_MediaStop)));
+        if (!window_.grab().save(directory + QStringLiteral("/kanaele.png"), "PNG")) {
+            *error = QStringLiteral("kanaele.png konnte nicht gespeichert werden");
+            return false;
+        }
+
+        tabs->setCurrentIndex(1);
+        QApplication::processEvents();
+        if (shows_.rowCount({}) > 0) {
+            const QModelIndex show = showsView->currentIndex();
+            if (!show.isValid() || show.data(ShowRoles::Header).toBool() || player_.getDetailName() != show.data(ShowRoles::Name).toString()) {
+                *error = QStringLiteral("Show-Auswahl oder Show-Detailname fehlt");
+                return false;
+            }
+            search->setText(show.data(ShowRoles::Name).toString());
+            QApplication::processEvents();
+            if (showsView->model()->rowCount({}) == 0) {
+                *error = QStringLiteral("Shows-Suche filtert den gesuchten Shownamen aus");
+                return false;
+            }
+            search->setText(QStringLiteral("kein-show-treffer-7f3c9e"));
+            QApplication::processEvents();
+            if (showsView->model()->rowCount({}) != 0) {
+                *error = QStringLiteral("Shows-Suche lässt unpassende Zeilen sichtbar");
+                return false;
+            }
+            search->clear();
+            QApplication::processEvents();
+        }
+        if (!window_.grab().save(directory + QStringLiteral("/shows.png"), "PNG")) {
+            *error = QStringLiteral("shows.png konnte nicht gespeichert werden");
+            return false;
+        }
+        tabs->setCurrentIndex(0);
+        QApplication::processEvents();
+        qWarning().noquote() << QStringLiteral("SELBSTTEST: Screenshots %1/kanaele.png und %1/shows.png").arg(directory);
+        return true;
+    }
+
     void coverFinished(const QString& url, int size, bool available)
     {
         if (finished_ || !coverRequested_ || url != watchedUrl_ || size != 72) {
@@ -241,10 +428,18 @@ private:
         if (finished_ || !favoritesOk_ || !widgetsOk_ || !coverDone_) {
             return;
         }
+        if (networkAvailable_ && shows_.rowCount({}) == 0) {
+            return;
+        }
+        QString screenshotError;
+        if (!saveScreenshots(&screenshotError)) {
+            finish(1, screenshotError);
+            return;
+        }
         if (!networkAvailable_) {
-            finish(0, QStringLiteral("Sternklick/Hover/Sidebar; Favoritenfilter=0; Shows rowCount=%1 (Offline bestanden)").arg(shows_.rowCount({})));
-        } else if (shows_.rowCount({}) > 0) {
-            finish(0, QStringLiteral("Sternklick/Hover/Sidebar; Favoritenfilter=0; Shows rowCount=%1; Cover geladen").arg(shows_.rowCount({})));
+            finish(0, QStringLiteral("Sternpixel/Klick/Hover; Tabs/Details/Player; Sidebar; Favoritenfilter=0; Shows rowCount=%1 (Offline bestanden)").arg(shows_.rowCount({})));
+        } else {
+            finish(0, QStringLiteral("Sternpixel/Klick/Hover; Tabs/Details/Player; Sidebar; Favoritenfilter=0; Shows rowCount=%1; Cover geladen").arg(shows_.rowCount({})));
         }
     }
 
@@ -306,6 +501,8 @@ int main(int argc, char** argv)
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("ruDI.FM"));
     QCoreApplication::setApplicationName(QStringLiteral("rudi-fm-gui"));
+    QGuiApplication::setDesktopFileName(QStringLiteral("rudi-fm-gui"));
+    QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("rudi-fm")));
     const bool selftest = QCoreApplication::arguments().contains(QStringLiteral("--selftest"));
     QTemporaryDir settingsDirectory;
     QTemporaryDir stateDirectory;
@@ -333,11 +530,12 @@ int main(int argc, char** argv)
     delete test;
     if (selftest && result == 0) {
         QSettings settings;
-        if (!settings.contains(QStringLiteral("window/geometry")) || !settings.contains(QStringLiteral("window/splitter"))) {
-            std::fprintf(stderr, "SELBSTTEST FEHLER: Fenstergröße/Splitter wurden nicht gespeichert\n");
+        if (!settings.contains(QStringLiteral("window/geometry")) || !settings.contains(QStringLiteral("window/splitter"))
+            || !settings.contains(QStringLiteral("window/details")) || !settings.contains(QStringLiteral("window/tab"))) {
+            std::fprintf(stderr, "SELBSTTEST FEHLER: Fenstergröße/Splitter/Details/Tab wurden nicht gespeichert\n");
             result = 1;
         } else {
-            std::fprintf(stderr, "SELBSTTEST OK: Fenstergröße und Splitter in QSettings gespeichert\n");
+            std::fprintf(stderr, "SELBSTTEST OK: Fenstergröße, Splitter, Details und Tab in QSettings gespeichert\n");
         }
     }
     return result;
