@@ -563,7 +563,11 @@ private:
 
     bool saveScreenshots(QString* error)
     {
-        const QString directory = QStringLiteral("/tmp/claude-1000/-home-kernic-Development-ruDI-fm/636abe6d-fe71-4a21-8c02-36d9f0f7f785/scratchpad/shots3");
+        // Screenshots nur auf Wunsch: RUDI_SELFTEST_SHOTS=<Verzeichnis>
+        const QString directory = qEnvironmentVariable("RUDI_SELFTEST_SHOTS");
+        if (directory.isEmpty()) {
+            return true;
+        }
         if (!QDir().mkpath(directory)) {
             *error = QStringLiteral("Screenshot-Verzeichnis konnte nicht angelegt werden");
             return false;
