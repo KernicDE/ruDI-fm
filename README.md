@@ -1,6 +1,6 @@
 # ruDI.FM
 
-Schlanker Terminal-Player für DI.FM Premium, geschrieben in Rust (ratatui + mpv).
+Schlanker Player für DI.FM Premium, geschrieben in Rust (mpv als Backend). Zwei Oberflächen auf demselben Kern: Terminal (ratatui) und Qt6-Fenster für KDE Plasma (Linux).
 
 - Alle 101 aktiven DI.FM-Kanäle, gruppiert nach Stilrichtung, mit deutschen Beschreibungen, Tempo und typischen Artists
 - Aktueller Titel aller Kanäle direkt in der Liste, Verlauf pro Kanal
@@ -14,6 +14,7 @@ Schlanker Terminal-Player für DI.FM Premium, geschrieben in Rust (ratatui + mpv
 
 - `mpv` (Wiedergabe; ruDI.FM startet mpv ohne Nutzer-Config und ohne Skripte, damit das mpv-mpris-Plugin keinen zweiten Player anmeldet)
 - Rust-Toolchain zum Bauen
+- Nur für die Qt-Oberfläche (Linux): Qt 6.5 oder neuer (`qt6-base`), CMake, Ninja, `corrosion`; optional `kstatusnotifieritem` (KF6) für den Tray
 
 ## Einrichtung
 
@@ -23,6 +24,20 @@ cargo build --release
 install -Dm755 target/release/rudi-fm ~/.local/bin/rudi-fm
 install -Dm644 assets/rudi-fm.desktop ~/.local/share/applications/rudi-fm.desktop
 ```
+
+### Qt-Oberfläche (Linux, optional)
+
+```bash
+cmake -B build-gui -G Ninja -S gui -DCMAKE_BUILD_TYPE=Release   # -DWITH_KF6=ON für KStatusNotifierItem
+cmake --build build-gui
+install -Dm755 build-gui/rudi-fm-gui ~/.local/bin/rudi-fm-gui
+install -Dm644 assets/rudi-fm-gui.desktop ~/.local/share/applications/rudi-fm-gui.desktop
+install -Dm644 assets/rudi-fm.svg ~/.local/share/icons/hicolor/scalable/apps/rudi-fm.svg
+```
+
+Launcher-Einträge: „ruDI.FM TUI“ (`rudi-fm.desktop`, startet das Terminal-Programm in Konsole) und „ruDI.FM Qt“ (`rudi-fm-gui.desktop`). Die GUI nutzt Qt-Widgets mit dem Plasma-Stil (Breeze, Akzentfarbe, Dark Mode und Icon-Theme kommen vom System), ohne Kirigami. Sie bietet Tabs Kanäle und Shows, Stilrichtungen und Favoriten in der Seitenleiste, Detail-Panel mit Titelverlauf, Player-Leiste, Tray (Schließen minimiert) und optionale Titel-Benachrichtigungen. `Strg+1`/`Strg+2` wechselt den Tab, `Strg+F` sucht, `Leertaste` startet/stoppt, `F` setzt Favoriten.
+
+Es läuft immer nur eine Instanz, TUI und GUI zusammen (Sperrdatei `$XDG_RUNTIME_DIR/rudi-fm.lock`). Ein zweiter GUI-Start holt das vorhandene Fenster nach vorn, ein zweiter TUI-Start meldet, dass ruDI.FM bereits läuft. mpv beendet sich mit dem Elternprozess (Linux, `PR_SET_PDEATHSIG`).
 
 Der Listen-Key wird in dieser Reihenfolge gesucht:
 1. Umgebungsvariable `DIFM_LISTEN_KEY`
@@ -106,25 +121,30 @@ Angezeigt werden Titel, Artist, Cover, Kanal, Restzeit und ein Button zum Kanal 
 
 ## Aufbau
 
+Cargo-Workspace mit drei Crates; `cargo build --release` im Wurzelverzeichnis baut nur das TUI (`default-members`), die Qt-Brücke braucht Qt und wird über CMake gebaut.
+
 ```
-src/
-  main.rs         Terminal-Setup, Event-Loop
-  app.rs          Zustand, Tasten, Wiedergabe, Titelabgleich ICY ↔ API
-  ui.rs           ratatui-Oberfläche
-  i18n.rs         Sprache (DE/EN), tr(de, en)
-  api.rs          AudioAddict-API (Kanäle, Verlauf, Stream-URLs)
-  config.rs       Pfade, config.toml, Listen-Key, Favoriten/Zustand
-  player.rs       mpv über JSON-IPC
-  stats.rs        Hörstatistik (history.jsonl, Auswertung, Export)
-  nowplaying.rs   MPRIS, Discord, OBS-Dateien und -Webserver
-  data.rs         eingebettete deutsche Kanaldaten
-  overlay.html    OBS-Browserquelle
-data/
-  channels_de.json  Gruppen, Tempo, Beschreibungen
+crates/
+  rudi-core/        Logik ohne Oberfläche
+    src/session.rs    Zustand, Filter, Wiedergabe, Titelabgleich ICY ↔ API (Session)
+    src/api.rs        AudioAddict-API (Kanäle, Verlauf, Stream-URLs)
+    src/config.rs     Pfade, config.toml, Listen-Key, Favoriten/Zustand
+    src/player.rs     mpv über JSON-IPC
+    src/stats.rs      Hörstatistik (history.jsonl, Auswertung, Export)
+    src/nowplaying.rs MPRIS, Discord, OBS-Dateien und -Webserver
+    src/instance.rs   Einzelinstanz-Sperre
+    src/i18n.rs       Sprache (DE/EN), tr(de, en)
+    src/data.rs       eingebettete deutsche Kanaldaten
+    data/channels_de.json  Gruppen, Tempo, Beschreibungen
+    src/overlay.html  OBS-Browserquelle
+  rudi-tui/         Binary rudi-fm: Terminal-Setup, Event-Loop, ratatui-Oberfläche
+  rudi-qt/          cxx-qt-Brücke (ChannelModel, ShowModel, PlayerController)
+gui/                Qt6-Widgets-Oberfläche (C++20, CMake, Corrosion)
+assets/             .desktop-Dateien, Icon
 ```
 
 Titelabgleich: Maßgeblich ist der ICY-Titel aus dem Stream, also das, was gerade tatsächlich zu hören ist. Zu diesem Titel sucht ruDI.FM im API-Verlauf des Kanals Cover, Länge und Votes. Die Kanalliste wird für den Offline-Start in `~/.cache/rudi-fm/` zwischengespeichert.
 
 ## Downloads und Updates
 
-Jeder Push auf `master` baut Linux, Windows (je x86_64 und ARM64) und macOS (Intel und Apple Silicon, je als DMG) und aktualisiert das Release [`latest`](https://github.com/KernicDE/ruDI-fm/releases/tag/latest). `rudi-fm update` ersetzt das laufende Programm durch den neuesten Build. Voraussetzung ist ein Download aus diesem Release, lokal gebaute Versionen kennen ihren Commit nicht. Der Windows-Build ist ungetestet (mpv-IPC über Named Pipe).
+Jeder Push auf `master` baut Linux, Windows (je x86_64 und ARM64) und macOS (Intel und Apple Silicon, je als DMG) und aktualisiert das Release [`latest`](https://github.com/KernicDE/ruDI-fm/releases/tag/latest). `rudi-fm update` ersetzt das laufende Programm durch den neuesten Build. Voraussetzung ist ein Download aus diesem Release, lokal gebaute Versionen kennen ihren Commit nicht. Der Windows-Build ist ungetestet (mpv-IPC über Named Pipe). Die Qt-Oberfläche ist nicht Teil des Releases: Der CI-Job `gui` baut sie nur als Prüfung (Linux, Qt 6.8, Selbsttest offscreen), ohne Artefakt; ein Fehler dort blockiert das Release nicht.

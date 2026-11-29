@@ -78,8 +78,32 @@ jobs:
             ruDI.FM-macOS-aarch64.dmg
             ruDI.FM-macOS-x86_64.dmg
 
+  # Prüfbau der Qt-Oberfläche (Linux). Nicht Teil des Releases, blockiert ihn nicht.
+  gui:
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.*
+          cache: true
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libgl1-mesa-dev libxkbcommon-dev
+      - name: Corrosion
+        run: |
+          git clone --depth 1 --branch v0.6.1 https://github.com/corrosion-rs/corrosion.git
+          cmake -S corrosion -B corrosion/build -DCMAKE_BUILD_TYPE=Release
+          sudo cmake --install corrosion/build
+      - run: cmake -B build-gui -G Ninja -S gui -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-gui
+      - run: QT_QPA_PLATFORM=offscreen build-gui/rudi-fm-gui --selftest
+
   release:
     needs: [native, macos]
+    # Nur auf master: ein manueller Lauf auf einem Branch testet den Bau, ohne den Tag `latest` zu verschieben.
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
