@@ -633,7 +633,8 @@ private:
         }
         if (hasShows) {
             const QString firstSection = showsView->model()->index(0, 0).data().toString();
-            if (firstSection != QStringLiteral("Jetzt live") && firstSection != QStringLiteral("Gerade läuft keine Show")) {
+            if (firstSection != QStringLiteral("Jetzt live") && firstSection != QStringLiteral("Live now")
+                && firstSection != QStringLiteral("Gerade läuft keine Show") && firstSection != QStringLiteral("No show is currently live")) {
                 *error = QStringLiteral("Shows beginnen mit '%1' statt Live-Abschnitt oder Hinweiszeile").arg(firstSection);
                 return false;
             }

@@ -26,7 +26,8 @@ bool ShowFilterModel::filterAcceptsRow(int sourceRow, const QModelIndex& sourceP
     }
     const QString name = index.data(ShowRoles::Name).toString();
     if (terms_.isEmpty()
-        && (name == QStringLiteral("Gerade läuft keine Show") || name == QStringLiteral("Shows werden geladen …"))) {
+        && (name == QStringLiteral("Gerade läuft keine Show") || name == QStringLiteral("No show is currently live")
+            || name == QStringLiteral("Shows werden geladen …") || name == QStringLiteral("Loading shows …"))) {
         return true;
     }
 
