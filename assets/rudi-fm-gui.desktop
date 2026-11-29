@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ruDI.FM
+GenericName=DI.FM Radio
+Comment=Qt-Player für DI.FM Premium
+Exec=rudi-fm-gui
+Icon=radio
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=radio;di.fm;musik;stream;

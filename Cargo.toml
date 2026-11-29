@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/rudi-core", "crates/rudi-tui"]
+members = ["crates/rudi-core", "crates/rudi-tui", "crates/rudi-qt"]
+default-members = ["crates/rudi-tui"]
 resolver = "3"
 
 [workspace.package]

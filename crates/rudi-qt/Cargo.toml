@@ -1,0 +1,18 @@
+[package]
+name = "rudi_qt"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+cxx = "1.0"
+cxx-qt = "=0.10.0"
+cxx-qt-lib = { version = "=0.10.0", features = ["qt_gui", "image-v0-25"] }
+image.workspace = true
+rudi-core.workspace = true
+
+[build-dependencies]
+cxx-qt-build = "=0.10.0"
