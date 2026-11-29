@@ -43,9 +43,15 @@ ChannelDelegate::ChannelDelegate(CoverCache* covers, QObject* parent)
 {
 }
 
+QRect ChannelDelegate::contentRect(const QRect& row)
+{
+    const int width = qMin(row.width(), 1000);
+    return QRect(row.left() + (row.width() - width) / 2, row.top(), width, row.height());
+}
+
 QRect ChannelDelegate::starRect(const QRect& row)
 {
-    const QRect content = row.adjusted(margin, 4, -margin, -4);
+    const QRect content = contentRect(row).adjusted(margin, 4, -margin, -4);
     return QRect(content.right() - 23, content.top() + (content.height() - 24) / 2, 24, 24);
 }
 
@@ -93,8 +99,11 @@ QString ChannelDelegate::titleText(const QModelIndex& index)
 
 void ChannelDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const
 {
+    const QRect band = contentRect(option.rect);
     QStyleOptionViewItem background(option);
+    background.rect = band;
     initStyleOption(&background, index);
+    background.rect = band;
     background.text.clear();
     background.icon = QIcon();
     QStyle* style = option.widget ? option.widget->style() : QApplication::style();
@@ -107,12 +116,12 @@ void ChannelDelegate::paint(QPainter* painter, const QStyleOptionViewItem& optio
     painter->setFont(option.font);
 
     if (index.data(ChannelRoles::Header).toBool()) {
-        painter->drawText(option.rect.adjusted(margin, 0, -margin, 0), Qt::AlignVCenter | Qt::AlignLeft, index.data(ChannelRoles::Name).toString());
+        painter->drawText(band.adjusted(margin, 0, -margin, 0), Qt::AlignVCenter | Qt::AlignLeft, index.data(ChannelRoles::Name).toString());
         painter->restore();
         return;
     }
 
-    const QRect content = option.rect.adjusted(margin, 4, -margin, -4);
+    const QRect content = band.adjusted(margin, 4, -margin, -4);
     const QRect coverRect(content.left(), content.top() + (content.height() - coverSize) / 2, coverSize, coverSize);
     const QPixmap cover = covers_->pixmap(index.data(ChannelRoles::CoverUrl).toString(), coverSize);
     if (cover.isNull()) {
@@ -124,7 +133,7 @@ void ChannelDelegate::paint(QPainter* painter, const QStyleOptionViewItem& optio
     const QRect starRect = ChannelDelegate::starRect(option.rect);
     const bool playing = index.data(ChannelRoles::Playing).toBool();
     if (playing) {
-        painter->fillRect(option.rect.left(), option.rect.top(), 3, option.rect.height(),
+        painter->fillRect(band.left(), band.top(), 3, band.height(),
             option.palette.color(colorGroup, QPalette::Highlight));
     }
 

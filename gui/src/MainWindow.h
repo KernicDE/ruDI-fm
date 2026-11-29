@@ -17,6 +17,7 @@ class QDockWidget;
 class QLabel;
 class QLineEdit;
 class QListView;
+class QMenu;
 class QPlainTextEdit;
 class QSlider;
 class QSplitter;
@@ -38,6 +39,7 @@ class MainWindow : public QMainWindow
 public:
     MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* player, CoverCache* covers, QWidget* parent = nullptr);
     void showAndRaise();
+    QMenu* createPopupMenu() override;
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -80,11 +82,11 @@ private:
     QTabBar* tabs_;
     QListView* navigation_;
     QTreeView* view_;
-    QTreeView* showsView_;
+    QTreeView* showsView_ = nullptr;
     QStackedWidget* pages_;
     QStackedWidget* channelPage_;
     QWidget* channelContent_;
-    QWidget* showsContent_;
+    QWidget* showsContent_ = nullptr;
     QLabel* emptyLabel_;
     QSplitter* splitter_;
     QLineEdit* search_;
@@ -108,12 +110,10 @@ private:
     QLabel* volumeValue_;
     QTimer* statusTimer_;
     bool showsColumnsCustomized_ = false;
-    bool adjustingShowColumns_ = false;
     QAction* sidebarToggle_;
     QAction* trayToggle_;
     QAction* notificationsToggle_;
     QString lastNotifiedTitle_;
-    bool detailsEnabled_ = true;
 #ifdef WITH_KF6
     KStatusNotifierItem* tray_ = nullptr;
 #else

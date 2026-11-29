@@ -85,7 +85,21 @@ impl Player {
         let path = ipc_path();
         let _ = std::fs::remove_file(&path);
 
-        let child = Command::new("mpv")
+        let mut cmd = Command::new("mpv");
+        // mpv endet mit dem Elternprozess (auch bei SIGTERM/SIGKILL/Absturz), sonst bleibt es verwaist zurück.
+        // Gilt für den Thread, der spawnt: Session::new läuft im Hauptthread, der bis Prozessende lebt.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: nur der async-signal-sichere prctl-Aufruf zwischen fork und exec.
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                    Ok(())
+                });
+            }
+        }
+        let child = cmd
             .args([
                 "--idle=yes",
                 "--no-video",

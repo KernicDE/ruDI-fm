@@ -27,6 +27,7 @@
 #include <QtGui/QShortcut>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QDockWidget>
+#include <QtWidgets/QGridLayout>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QLabel>
@@ -65,10 +66,48 @@ public:
         setSourceModel(source);
     }
 
+    int columnCount(const QModelIndex& parent = {}) const override
+    {
+        return parent.isValid() ? 0 : 4;
+    }
+
+    QModelIndex index(int row, int column, const QModelIndex& parent = {}) const override
+    {
+        return !parent.isValid() && row >= 0 && row < rowCount(parent) && column >= 0 && column < 4
+            ? createIndex(row, column)
+            : QModelIndex();
+    }
+
+    QModelIndex mapFromSource(const QModelIndex& sourceIndex) const override
+    {
+        return sourceIndex.isValid() ? createIndex(sourceIndex.row(), sourceIndex.column() + 1, sourceIndex.internalPointer()) : QModelIndex();
+    }
+
+    QModelIndex mapToSource(const QModelIndex& proxyIndex) const override
+    {
+        if (!proxyIndex.isValid()) {
+            return {};
+        }
+        const int column = qMax(0, proxyIndex.column() - 1);
+        return sourceModel()->index(proxyIndex.row(), column);
+    }
+
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override
+    {
+        if (!index.isValid()) {
+            return {};
+        }
+        const QModelIndex source = mapToSource(index);
+        if (index.column() == 0 && role == Qt::DisplayRole && !source.data(ShowRoles::Header).toBool()) {
+            return {};
+        }
+        return source.data(role);
+    }
+
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override
     {
         if (orientation == Qt::Horizontal && role == Qt::DisplayRole) {
-            static const QStringList labels = {QStringLiteral("Zeit"), QStringLiteral("Show"), QStringLiteral("Kanal")};
+            static const QStringList labels = {QString(), QStringLiteral("Zeit"), QStringLiteral("Show"), QStringLiteral("Kanal")};
             if (section >= 0 && section < labels.size()) {
                 return labels.at(section);
             }
@@ -86,7 +125,14 @@ public:
     {
         QStyleOptionViewItem adjusted(option);
         initStyleOption(&adjusted, index);
-        if (index.column() == 0 && index.data(ShowRoles::Live).toBool()) {
+        const auto* view = qobject_cast<QTreeView*>(parent());
+        if (view != nullptr) {
+            adjusted.rect = option.rect.intersected(ChannelDelegate::contentRect(view->viewport()->rect()));
+            if (!adjusted.rect.isValid()) {
+                return;
+            }
+        }
+        if (index.column() == 1 && index.data(ShowRoles::Live).toBool()) {
             adjusted.font.setBold(true);
             adjusted.text = QStringLiteral("● LIVE");
         }
@@ -125,6 +171,7 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     , covers_(covers)
 {
     setWindowTitle(QStringLiteral("ruDI.FM"));
+    setContextMenuPolicy(Qt::NoContextMenu);
     resize(1100, 740);
 
     auto* central = new QWidget(this);
@@ -207,21 +254,12 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     channelPage_->addWidget(emptyLabel_);
     channelContent_ = new QWidget(splitter_);
     channelContent_->setObjectName(QStringLiteral("channelContent"));
-    channelContent_->setMaximumWidth(1000);
     channelContent_->setAutoFillBackground(true);
     channelContent_->setBackgroundRole(QPalette::Window);
     auto* channelContentLayout = new QVBoxLayout(channelContent_);
     channelContentLayout->setContentsMargins(0, 0, 0, 0);
     channelContentLayout->addWidget(channelPage_);
-    auto* centeredChannels = new QWidget(splitter_);
-    centeredChannels->setAutoFillBackground(true);
-    centeredChannels->setBackgroundRole(QPalette::Window);
-    auto* centeredChannelsLayout = new QHBoxLayout(centeredChannels);
-    centeredChannelsLayout->setContentsMargins(0, 0, 0, 0);
-    centeredChannelsLayout->addStretch();
-    centeredChannelsLayout->addWidget(channelContent_, 1);
-    centeredChannelsLayout->addStretch();
-    splitter_->addWidget(centeredChannels);
+    splitter_->addWidget(channelContent_);
 
     showsProxy_ = new ShowFilterModel(this);
     showsProxy_->setSourceModel(shows_);
@@ -239,31 +277,21 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     showsView_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     showsView_->setAllColumnsShowFocus(true);
     showsView_->header()->setObjectName(QStringLiteral("showsHeader"));
-    showsView_->header()->setStretchLastSection(false);
+    showsView_->header()->setStretchLastSection(true);
     showsView_->header()->setSectionResizeMode(QHeaderView::Interactive);
-    showsView_->header()->resizeSection(0, 56);
-    showsView_->header()->resizeSection(2, 220);
+    showsView_->header()->setSectionResizeMode(0, QHeaderView::Fixed);
 
     showsContent_ = new QWidget(pages_);
     showsContent_->setObjectName(QStringLiteral("showsContent"));
-    showsContent_->setMaximumWidth(1000);
     showsContent_->setAutoFillBackground(true);
     showsContent_->setBackgroundRole(QPalette::Window);
     showsContent_->installEventFilter(this);
     auto* showsContentLayout = new QVBoxLayout(showsContent_);
     showsContentLayout->setContentsMargins(0, 0, 0, 0);
     showsContentLayout->addWidget(showsView_);
-    auto* centeredShows = new QWidget(pages_);
-    centeredShows->setAutoFillBackground(true);
-    centeredShows->setBackgroundRole(QPalette::Window);
-    auto* centeredShowsLayout = new QHBoxLayout(centeredShows);
-    centeredShowsLayout->setContentsMargins(0, 0, 0, 0);
-    centeredShowsLayout->addStretch();
-    centeredShowsLayout->addWidget(showsContent_, 1);
-    centeredShowsLayout->addStretch();
 
     pages_->addWidget(channelsWidget);
-    pages_->addWidget(centeredShows);
+    pages_->addWidget(showsContent_);
 
     splitter_->setStretchFactor(0, 0);
     splitter_->setStretchFactor(1, 1);
@@ -330,8 +358,8 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     connect(showsProxy_, &QAbstractItemModel::rowsInserted, this, &MainWindow::updateShowSpans);
     connect(showsProxy_, &QAbstractItemModel::rowsRemoved, this, &MainWindow::updateShowSpans);
     connect(showsProxy_, &QAbstractItemModel::modelReset, this, &MainWindow::updateShowSpans);
-    connect(showsView_->header(), &QHeaderView::sectionResized, this, [this](int, int, int) {
-        if (!adjustingShowColumns_) {
+    connect(showsView_->header(), &QHeaderView::sectionPressed, this, [this](int section) {
+        if (section > 0) {
             showsColumnsCustomized_ = true;
         }
     });
@@ -395,12 +423,8 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     splitter_->restoreState(settings.value(QStringLiteral("window/splitter")).toByteArray());
     const QByteArray showsHeader = settings.value(QStringLiteral("window/showsHeader")).toByteArray();
     if (!showsHeader.isEmpty()) {
-        adjustingShowColumns_ = true;
-        showsView_->header()->restoreState(showsHeader);
-        adjustingShowColumns_ = false;
-        showsColumnsCustomized_ = true;
+        showsColumnsCustomized_ = showsView_->header()->restoreState(showsHeader);
     }
-    detailsEnabled_ = settings.value(QStringLiteral("window/details"), true).toBool();
     const bool sidebarVisible = settings.value(QStringLiteral("window/sidebar"), true).toBool();
     navigation_->setVisible(sidebarVisible);
     sidebarToggle_->setChecked(sidebarVisible);
@@ -418,6 +442,7 @@ MainWindow::MainWindow(ChannelModel* model, ShowModel* shows, PlayerController* 
     QWidget::setTabOrder(next_, random_);
     QWidget::setTabOrder(random_, volume_);
     QWidget::setTabOrder(volume_, detailHistory_);
+    showsView_->viewport()->installEventFilter(this);
     qApp->installEventFilter(this);
     updateShowColumnWidths();
 }
@@ -482,9 +507,12 @@ void MainWindow::setupPlayerDock()
     rightLayout->setContentsMargins(0, 0, 0, 0);
     rightLayout->setSpacing(6);
     rightLayout->addStretch(1);
+    auto* controls = new QGridLayout;
+    controls->setContentsMargins(0, 0, 0, 0);
+    controls->setHorizontalSpacing(6);
+    controls->setVerticalSpacing(6);
     auto* buttons = new QHBoxLayout;
     buttons->setContentsMargins(0, 0, 0, 0);
-    buttons->setAlignment(Qt::AlignRight);
     previous_ = new QToolButton(right);
     previous_->setObjectName(QStringLiteral("previous"));
     previous_->setFocusPolicy(Qt::StrongFocus);
@@ -521,14 +549,12 @@ void MainWindow::setupPlayerDock()
     random_->setToolTip(QStringLiteral("Zufall (R)"));
     connect(random_, &QToolButton::clicked, player_, &PlayerController::random);
     buttons->addWidget(random_);
-    rightLayout->addLayout(buttons);
+    controls->addLayout(buttons, 0, 1, Qt::AlignHCenter);
 
-    auto* volumeRow = new QHBoxLayout;
-    volumeRow->setContentsMargins(0, 0, 0, 0);
     auto* volumeIcon = new QLabel(right);
     volumeIcon->setPixmap(QIcon::fromTheme(QStringLiteral("audio-volume-high")).pixmap(16, 16));
     volumeIcon->setAccessibleName(QStringLiteral("Lautstärke-Symbol"));
-    volumeRow->addWidget(volumeIcon);
+    controls->addWidget(volumeIcon, 1, 0);
     volume_ = new QSlider(Qt::Horizontal, right);
     volume_->setObjectName(QStringLiteral("volume"));
     volume_->setFocusPolicy(Qt::StrongFocus);
@@ -540,13 +566,13 @@ void MainWindow::setupPlayerDock()
     volume_->setToolTip(QStringLiteral("Lautstärke (Pfeiltasten/Scrollrad: 5 %)"));
     connect(volume_, &QSlider::valueChanged, player_, &PlayerController::setVolume);
     connect(volume_, &QSlider::valueChanged, this, &MainWindow::updateVolume);
-    volumeRow->addWidget(volume_);
+    controls->addWidget(volume_, 1, 1);
     volumeValue_ = new QLabel(right);
     volumeValue_->setObjectName(QStringLiteral("volumeValue"));
     volumeValue_->setMinimumWidth(42);
     volumeValue_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    volumeRow->addWidget(volumeValue_);
-    rightLayout->addLayout(volumeRow);
+    controls->addWidget(volumeValue_, 1, 2);
+    rightLayout->addLayout(controls);
     rightLayout->addStretch(1);
     layout->addWidget(right);
 
@@ -564,8 +590,16 @@ void MainWindow::setupDetailsDock()
     detailsDock_->setObjectName(QStringLiteral("detailsDock"));
     detailsDock_->setAccessibleName(QStringLiteral("Details"));
     detailsDock_->setAccessibleDescription(QStringLiteral("Beschreibung, Kanalinformationen und Titelverlauf"));
-    detailsDock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-    detailsDock_->setMinimumWidth(280);
+    detailsDock_->setAllowedAreas(Qt::RightDockWidgetArea);
+    detailsDock_->setFeatures(QDockWidget::NoDockWidgetFeatures);
+    detailsDock_->setFixedWidth(320);
+    auto* title = new QLabel(QStringLiteral("Details"), detailsDock_);
+    title->setContentsMargins(8, 6, 8, 6);
+    title->setForegroundRole(QPalette::WindowText);
+    QFont titleFont = title->font();
+    titleFont.setBold(true);
+    title->setFont(titleFont);
+    detailsDock_->setTitleBarWidget(title);
     auto* scroll = new QScrollArea(detailsDock_);
     scroll->setObjectName(QStringLiteral("detailsScroll"));
     scroll->setWidgetResizable(true);
@@ -621,20 +655,6 @@ void MainWindow::setupMenus()
     connect(quit, &QAction::triggered, qApp, &QCoreApplication::quit);
 
     auto* viewMenu = menuBar()->addMenu(QStringLiteral("Ansicht"));
-    QAction* detailsToggle = detailsDock_->toggleViewAction();
-    detailsToggle->setObjectName(QStringLiteral("detailsToggle"));
-    viewMenu->addAction(detailsToggle);
-    // triggered (nur Nutzeraktion): toggled feuert auch beim Ausblenden des Fensters und würde den Zustand verlieren
-    connect(detailsToggle, &QAction::triggered, this, [this](bool visible) {
-        detailsEnabled_ = visible;
-        updateDetailsVisibility();
-    });
-    connect(detailsDock_, &QDockWidget::visibilityChanged, this, [this](bool visible) {
-        // Schließen über das Dock-Kreuz bei sichtbarem Fenster im Kanäle-Tab ist eine Nutzeraktion
-        if (!visible && isVisible() && tabs_->currentIndex() == 0 && detailsEnabled_) {
-            detailsEnabled_ = false;
-        }
-    });
     sidebarToggle_ = viewMenu->addAction(QStringLiteral("Seitenleiste"));
     sidebarToggle_->setObjectName(QStringLiteral("sidebarToggle"));
     sidebarToggle_->setCheckable(true);
@@ -773,8 +793,8 @@ void MainWindow::selectFirstShow()
         player_->selectShow(current.data(ShowRoles::ShowIndex).toInt());
         return;
     }
-    for (int row = 0; row < showsProxy_->rowCount({}); ++row) {
-        const QModelIndex index = showsProxy_->index(row, 0);
+    for (int row = 0; row < showsView_->model()->rowCount({}); ++row) {
+        const QModelIndex index = showsView_->model()->index(row, 1);
         if (!index.data(ShowRoles::Header).toBool()) {
             showsView_->setCurrentIndex(index);
             return;
@@ -807,15 +827,18 @@ void MainWindow::updateShowSpans()
 
 void MainWindow::updateShowColumnWidths()
 {
-    if (showsColumnsCustomized_) {
-        return;
+    const int width = showsView_->viewport()->width();
+    const int contentWidth = qMin(width, 1000);
+    const int margin = (width - contentWidth) / 2;
+    showsView_->header()->setSectionHidden(0, margin == 0);
+    if (margin > 0) {
+        showsView_->header()->resizeSection(0, margin);
     }
-    adjustingShowColumns_ = true;
-    const int width = showsContent_->width();
-    showsView_->header()->resizeSection(0, 56);
-    showsView_->header()->resizeSection(1, qMax(120, qMin(qRound(width * 0.6), width - 276)));
-    showsView_->header()->resizeSection(2, 220);
-    adjustingShowColumns_ = false;
+    if (!showsColumnsCustomized_) {
+        showsView_->header()->resizeSection(1, 56);
+        showsView_->header()->resizeSection(2, qMax(120, contentWidth - 276));
+        showsView_->header()->resizeSection(3, 220);
+    }
 }
 
 int MainWindow::currentChannelIndex() const
@@ -875,8 +898,7 @@ void MainWindow::updateDetailsVisibility()
         || (show.isValid() && !show.data(ShowRoles::Header).toBool()
             && player_->getDetailName() == show.data(ShowRoles::Name).toString()
             && !player_->getDetailDescription().isEmpty());
-    const QSignalBlocker blocker(detailsDock_->toggleViewAction());
-    detailsDock_->setVisible(detailsEnabled_ && hasDescription);
+    detailsDock_->setVisible(hasDescription);
 }
 
 void MainWindow::updatePlayerChannel()
@@ -974,10 +996,14 @@ void MainWindow::saveSettings()
     settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
     settings.setValue(QStringLiteral("window/splitter"), splitter_->saveState());
     settings.setValue(QStringLiteral("window/showsHeader"), showsView_->header()->saveState());
-    settings.setValue(QStringLiteral("window/details"), detailsEnabled_);
     settings.setValue(QStringLiteral("window/sidebar"), !navigation_->isHidden());
     settings.setValue(QStringLiteral("window/tab"), tabs_->currentIndex());
     settings.sync();
+}
+
+QMenu* MainWindow::createPopupMenu()
+{
+    return nullptr;
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
@@ -997,7 +1023,8 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
             }
         }
     }
-    if (watched == showsContent_ && event->type() == QEvent::Resize) {
+    if (event->type() == QEvent::Resize
+        && (watched == showsContent_ || (showsView_ != nullptr && watched == showsView_->viewport()))) {
         updateShowColumnWidths();
     }
     if (watched == view_->viewport()) {

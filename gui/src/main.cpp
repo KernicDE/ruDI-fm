@@ -34,6 +34,7 @@
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QScrollArea>
+#include <QtWidgets/QScrollBar>
 #include <QtWidgets/QSlider>
 #include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QStyle>
@@ -173,7 +174,6 @@ private:
         auto* showsView = window_.findChild<QTreeView*>(QStringLiteral("showsView"));
         auto* search = window_.findChild<QLineEdit*>(QStringLiteral("search"));
         auto* details = window_.findChild<QDockWidget*>(QStringLiteral("detailsDock"));
-        auto* detailsToggle = window_.findChild<QAction*>(QStringLiteral("detailsToggle"));
         auto* playerName = window_.findChild<ElidedLabel*>(QStringLiteral("playerChannelName"));
         auto* previous = window_.findChild<QToolButton*>(QStringLiteral("previous"));
         auto* playStop = window_.findChild<QToolButton*>(QStringLiteral("playStop"));
@@ -182,7 +182,7 @@ private:
         auto* volume = window_.findChild<QSlider*>(QStringLiteral("volume"));
         auto* detailHistory = window_.findChild<QPlainTextEdit*>(QStringLiteral("detailHistory"));
         if (navigation == nullptr || sidebarToggle == nullptr || view == nullptr || tabs == nullptr || pages == nullptr
-            || showsView == nullptr || search == nullptr || details == nullptr || detailsToggle == nullptr || playerName == nullptr
+            || showsView == nullptr || search == nullptr || details == nullptr || playerName == nullptr
             || previous == nullptr || playStop == nullptr || next == nullptr || random == nullptr || volume == nullptr || detailHistory == nullptr) {
             finish(1, QStringLiteral("Zentrale Widgets der Kanal-/Show-Ansicht nicht gefunden"));
             return;
@@ -197,8 +197,20 @@ private:
                 return;
             }
         }
-        if (!details->isVisibleTo(&window_) || !detailsToggle->isChecked()) {
-            finish(1, QStringLiteral("Detail-Dock ist bei frischen Einstellungen nicht sichtbar"));
+        if (!details->isVisibleTo(&window_) || details->isFloating()
+            || details->features() != QDockWidget::NoDockWidgetFeatures || details->minimumWidth() != 320 || details->maximumWidth() != 320
+            || details->titleBarWidget() == nullptr || window_.createPopupMenu() != nullptr
+            || window_.contextMenuPolicy() != Qt::NoContextMenu || window_.findChild<QAction*>(QStringLiteral("detailsToggle")) != nullptr) {
+            finish(1, QStringLiteral("Detail-Dock ist nicht fest, sichtbar und ohne Kontext-/Toggle-Optionen eingerichtet"));
+            return;
+        }
+        QRect buttonRow(previous->mapTo(&window_, QPoint(0, 0)), previous->size());
+        for (QWidget* button : {playStop, next, random}) {
+            buttonRow = buttonRow.united(QRect(button->mapTo(&window_, QPoint(0, 0)), button->size()));
+        }
+        const QRect sliderRect(volume->mapTo(&window_, QPoint(0, 0)), volume->size());
+        if (qAbs(buttonRow.center().x() - sliderRect.center().x()) > 2) {
+            finish(1, QStringLiteral("Player-Buttons Mitte %1, Slider-Mitte %2").arg(buttonRow.center().x()).arg(sliderRect.center().x()));
             return;
         }
         if (!playerName->font().bold()) {
@@ -473,21 +485,37 @@ private:
         }
         bool storedHidden = false;
         bool storedToggleUnchecked = false;
+        bool storedDetailsVisible = false;
+        bool restoredDetailsVisible = false;
         {
             QSettings settings;
             settings.setValue(QStringLiteral("window/sidebar"), false);
+            settings.setValue(QStringLiteral("window/details"), false);
             settings.sync();
             MainWindow storedWindow(&model_, &shows_, &player_, &covers_);
             storedWindow.show();
             QApplication::processEvents();
             const auto* storedNavigation = storedWindow.findChild<QListView*>(QStringLiteral("sidebar"));
             const auto* storedToggle = storedWindow.findChild<QAction*>(QStringLiteral("sidebarToggle"));
+            const auto* storedDetails = storedWindow.findChild<QDockWidget*>(QStringLiteral("detailsDock"));
             storedHidden = storedNavigation != nullptr && !storedNavigation->isVisible();
             storedToggleUnchecked = storedToggle != nullptr && !storedToggle->isChecked();
+            storedDetailsVisible = storedDetails != nullptr && storedDetails->isVisibleTo(&storedWindow);
             storedWindow.close();
+
+            MainWindow restoredWindow(&model_, &shows_, &player_, &covers_);
+            restoredWindow.show();
+            QApplication::processEvents();
+            const auto* restoredDetails = restoredWindow.findChild<QDockWidget*>(QStringLiteral("detailsDock"));
+            restoredDetailsVisible = restoredDetails != nullptr && restoredDetails->isVisibleTo(&restoredWindow);
+            restoredWindow.close();
         }
         if (!storedHidden || !storedToggleUnchecked) {
             finish(1, QStringLiteral("Gespeichertes window/sidebar=false wird nicht korrekt gelesen"));
+            return;
+        }
+        if (!storedDetailsVisible || !restoredDetailsVisible) {
+            finish(1, QStringLiteral("Detail-Dock bleibt trotz altem window/details=false und saveSettings()/Neustart nicht sichtbar"));
             return;
         }
 
@@ -495,14 +523,53 @@ private:
         maybeFinish();
     }
 
+    bool checkListGeometry(QTreeView* view, const QString& label, QString* error) const
+    {
+        QScrollBar* scrollBar = view->verticalScrollBar();
+        const QRect viewRect(view->mapTo(&window_, QPoint(0, 0)), view->size());
+        const QRect scrollRect(scrollBar->mapTo(&window_, QPoint(0, 0)), scrollBar->size());
+        if (scrollBar->isVisible() && scrollRect.right() != viewRect.right()) {
+            *error = QStringLiteral("%1: Scrollbar-Rechtskante %2 statt Listen-Rechtskante %3")
+                         .arg(label).arg(scrollRect.right()).arg(viewRect.right());
+            return false;
+        }
+        const QRect viewport = view->viewport()->rect();
+        const QRect band = ChannelDelegate::contentRect(viewport);
+        if (band.width() > 1000 || band.width() != qMin(viewport.width(), 1000)
+            || qAbs(band.center().x() - viewport.center().x()) > 1
+            || (viewport.width() <= 1000 && band != viewport)) {
+            *error = QStringLiteral("%1: Band %2/%3 bei Viewport %4 px nicht mittig oder nicht vollflächig")
+                         .arg(label).arg(band.x()).arg(band.width()).arg(viewport.width());
+            return false;
+        }
+        return true;
+    }
+
+    bool checkShowsGeometry(QTreeView* showsView, QString* error) const
+    {
+        if (!checkListGeometry(showsView, QStringLiteral("Shows"), error)) {
+            return false;
+        }
+        QHeaderView* header = showsView->header();
+        if (!header->stretchLastSection() || header->length() != showsView->viewport()->width()) {
+            *error = QStringLiteral("Shows-Kopfzeile %1 statt Viewportbreite %2 px; Abschnitte %3/%4/%5/%6; Header %7 px")
+                         .arg(header->length()).arg(showsView->viewport()->width())
+                         .arg(header->sectionSize(0)).arg(header->sectionSize(1))
+                         .arg(header->sectionSize(2)).arg(header->sectionSize(3)).arg(header->width());
+            return false;
+        }
+        return true;
+    }
+
     bool saveScreenshots(QString* error)
     {
-        const QString directory = QStringLiteral("/tmp/claude-1000/-home-kernic-Development-ruDI-fm/636abe6d-fe71-4a21-8c02-36d9f0f7f785/scratchpad/shots2");
+        const QString directory = QStringLiteral("/tmp/claude-1000/-home-kernic-Development-ruDI-fm/636abe6d-fe71-4a21-8c02-36d9f0f7f785/scratchpad/shots3");
         if (!QDir().mkpath(directory)) {
             *error = QStringLiteral("Screenshot-Verzeichnis konnte nicht angelegt werden");
             return false;
         }
         auto* tabs = window_.findChild<QTabBar*>(QStringLiteral("mainTabs"));
+        auto* view = window_.findChild<QTreeView*>(QStringLiteral("channelView"));
         auto* showsView = window_.findChild<QTreeView*>(QStringLiteral("showsView"));
         auto* search = window_.findChild<QLineEdit*>(QStringLiteral("search"));
         auto* name = window_.findChild<ElidedLabel*>(QStringLiteral("playerChannelName"));
@@ -512,7 +579,7 @@ private:
         auto* playStop = window_.findChild<QToolButton*>(QStringLiteral("playStop"));
         auto* channelContent = window_.findChild<QWidget*>(QStringLiteral("channelContent"));
         auto* showsContent = window_.findChild<QWidget*>(QStringLiteral("showsContent"));
-        if (tabs == nullptr || showsView == nullptr || search == nullptr || name == nullptr || title == nullptr || artist == nullptr
+        if (tabs == nullptr || view == nullptr || showsView == nullptr || search == nullptr || name == nullptr || title == nullptr || artist == nullptr
             || status == nullptr || playStop == nullptr || channelContent == nullptr || showsContent == nullptr) {
             *error = QStringLiteral("Player-Widgets für den Screenshot fehlen");
             return false;
@@ -527,8 +594,8 @@ private:
         status->setText(QStringLiteral("MP3 320 kbit/s · Verbunden · 01:23"));
         playStop->setIcon(QIcon::fromTheme(QStringLiteral("media-playback-stop"), window_.style()->standardIcon(QStyle::SP_MediaStop)));
         playStop->setAccessibleName(QStringLiteral("Wiedergabe stoppen"));
-        if (channelContent->width() > 1000 || channelContent->width() < 990) {
-            *error = QStringLiteral("Kanalcontainer ist bei 1700 px Fensterbreite %1 statt höchstens 1000 px breit").arg(channelContent->width());
+        view->doItemsLayout();
+        if (!checkListGeometry(view, QStringLiteral("Kanäle bei 1700 px"), error)) {
             return false;
         }
         if (!window_.grab().save(directory + QStringLiteral("/kanaele_breit.png"), "PNG")) {
@@ -538,14 +605,21 @@ private:
 
         window_.resize(1000, 700);
         QApplication::processEvents();
-        if (channelContent->width() > 1000 || channelContent->width() <= 0) {
-            *error = QStringLiteral("Kanalcontainer füllt das schmale Fenster nicht fehlerfrei");
+        view->doItemsLayout();
+        if (!checkListGeometry(view, QStringLiteral("Kanäle bei 1000 px"), error)) {
             return false;
         }
         if (!window_.grab().save(directory + QStringLiteral("/kanaele_schmal.png"), "PNG")) {
             *error = QStringLiteral("kanaele_schmal.png konnte nicht gespeichert werden");
             return false;
         }
+        tabs->setCurrentIndex(1);
+        QApplication::processEvents();
+        if (!checkShowsGeometry(showsView, error)) {
+            return false;
+        }
+        tabs->setCurrentIndex(0);
+        QApplication::processEvents();
 
         window_.resize(1700, 900);
         tabs->setCurrentIndex(1);
@@ -584,14 +658,18 @@ private:
             QApplication::processEvents();
         }
         QHeaderView* header = showsView->header();
-        if (showsContent->width() > 1000 || qAbs(header->sectionSize(0) - 56) > 2
-            || qAbs(header->sectionSize(2) - 220) > 2
-            || header->sectionSize(1) > qRound(showsContent->width() * 0.6) + 2
-            || header->sectionResizeMode(0) != QHeaderView::Interactive
+        if (!checkShowsGeometry(showsView, error)) {
+            return false;
+        }
+        const int contentWidth = qMin(showsView->viewport()->width(), 1000);
+        if (qAbs(header->sectionSize(1) - 56) > 2 || qAbs(header->sectionSize(2) - qMax(120, contentWidth - 276)) > 2
+            || header->sectionSize(3) < 220 || header->sectionResizeMode(0) != QHeaderView::Fixed
             || header->sectionResizeMode(1) != QHeaderView::Interactive
-            || header->sectionResizeMode(2) != QHeaderView::Interactive) {
-            *error = QStringLiteral("Shows-Spalten: %1/%2/%3 px bei Container %4 px")
-                         .arg(header->sectionSize(0)).arg(header->sectionSize(1)).arg(header->sectionSize(2)).arg(showsContent->width());
+            || header->sectionResizeMode(2) != QHeaderView::Interactive
+            || header->sectionResizeMode(3) != QHeaderView::Interactive) {
+            *error = QStringLiteral("Shows-Spalten: %1/%2/%3/%4 px bei Viewport %5 px")
+                         .arg(header->sectionSize(0)).arg(header->sectionSize(1)).arg(header->sectionSize(2))
+                         .arg(header->sectionSize(3)).arg(showsView->viewport()->width());
             return false;
         }
         if (!window_.grab().save(directory + QStringLiteral("/shows_breit.png"), "PNG")) {
@@ -781,12 +859,11 @@ int main(int argc, char** argv)
     if (selftest && result == 0) {
         QSettings settings;
         if (!settings.contains(QStringLiteral("window/geometry")) || !settings.contains(QStringLiteral("window/splitter"))
-            || !settings.contains(QStringLiteral("window/showsHeader")) || !settings.contains(QStringLiteral("window/details"))
-            || !settings.contains(QStringLiteral("window/tab"))) {
-            std::fprintf(stderr, "SELBSTTEST FEHLER: Fenstergröße/Splitter/Shows-Spalten/Details/Tab wurden nicht gespeichert\n");
+            || !settings.contains(QStringLiteral("window/showsHeader")) || !settings.contains(QStringLiteral("window/tab"))) {
+            std::fprintf(stderr, "SELBSTTEST FEHLER: Fenstergröße/Splitter/Shows-Spalten/Tab wurden nicht gespeichert\n");
             result = 1;
         } else {
-            std::fprintf(stderr, "SELBSTTEST OK: Fenstergröße, Splitter, Details und Tab in QSettings gespeichert\n");
+            std::fprintf(stderr, "SELBSTTEST OK: Fenstergröße, Splitter, Shows-Spalten und Tab in QSettings gespeichert\n");
         }
     }
     rudi_instance_release(instanceGuard);
