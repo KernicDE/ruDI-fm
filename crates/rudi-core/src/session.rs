@@ -3,19 +3,13 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use image::DynamicImage;
-use ratatui::layout::{Position, Rect};
-use ratatui::widgets::ListState;
-use ratatui_image::picker::Picker;
-use ratatui_image::protocol::StatefulProtocol;
 use souvlaki::MediaControlEvent;
 
 use crate::AppEvent;
 use crate::api::{self, Channel, Show, Track};
-use crate::i18n::tr;
 use crate::config::{Config, State};
 use crate::data::Catalog;
+use crate::i18n::tr;
 use crate::nowplaying::{NowPlaying, Publisher, unix_now};
 use crate::player::{Player, PlayerEvent};
 use crate::stats::{self, Entry, Period, Stats};
@@ -23,26 +17,14 @@ use crate::stats::{self, Entry, Period, Stats};
 const HISTORY_MAX_AGE: Duration = Duration::from_secs(60);
 const SELECT_DEBOUNCE: Duration = Duration::from_millis(350);
 const STATUS_TTL: Duration = Duration::from_secs(6);
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const MATCH_RETRY: Duration = Duration::from_millis(1500);
 const SHOWS_REFRESH: Duration = Duration::from_secs(300);
-
-/// Clickable areas of the last drawn frame, filled by `ui::draw`.
-#[derive(Default)]
-pub struct Hits {
-    pub tabs: Vec<Rect>,
-    pub list: Rect,
-    /// Previous, start/stop, next.
-    pub ctl: [Rect; 3],
-    pub vol: Rect,
-    pub now: Rect,
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
     Header(String),
     Channel(usize),
-    /// Index into `App::shows`; plays the show's channel.
+    /// Index into `Session::shows`; plays the show's channel.
     Show(usize),
 }
 
@@ -123,17 +105,29 @@ pub struct StatsView {
     pub data: Stats,
 }
 
+impl Default for StatsView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl StatsView {
+    pub fn new() -> Self {
+        let mut view = StatsView { entries: stats::load(), period: 0, page: 0, data: Stats::default() };
+        view.refresh();
+        view
+    }
+
     pub fn period(&self) -> Period {
         Period::ALL[self.period]
     }
 
-    fn refresh(&mut self) {
+    pub fn refresh(&mut self) {
         self.data = stats::aggregate(&self.entries, self.period(), unix_now());
     }
 }
 
-pub struct App {
+pub struct Session {
     pub cfg: Config,
     pub state: State,
     pub catalog: Catalog,
@@ -151,17 +145,11 @@ pub struct App {
     pub tabs: Vec<String>,
     pub tab: usize,
     pub search: String,
-    pub searching: bool,
     pub rows: Vec<Row>,
     /// Shows tab: first row after the "live now" section.
     pub plan_start: usize,
-    pub list: ListState,
-    pub hits: Hits,
-    last_click: Option<(Instant, usize)>,
+    pub selected: Option<usize>,
     selected_at: Instant,
-    pub show_help: bool,
-    /// One-line player.
-    pub mini: bool,
     pub stats: Option<StatsView>,
     /// Heard seconds of the current track, only counted while audio flows.
     listened: f64,
@@ -175,11 +163,6 @@ pub struct App {
     player: Player,
     publisher: Publisher,
     last_published: Option<NowPlaying>,
-
-    pub picker: Picker,
-    pub cover: Option<StatefulProtocol>,
-    cover_url: Option<String>,
-    cover_cache: HashMap<String, DynamicImage>,
 
     pub discord: Option<bool>,
     pub status: Option<(String, Instant)>,
@@ -198,15 +181,15 @@ fn normalize(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-impl App {
-    pub fn new(cfg: Config, state: State, picker: Picker, tx: Sender<AppEvent>) -> anyhow::Result<Self> {
+impl Session {
+    pub fn new(cfg: Config, state: State, tx: Sender<AppEvent>) -> anyhow::Result<Self> {
         let catalog = Catalog::load();
         let player = Player::spawn(state.volume, tx.clone())?;
         let publisher = Publisher::start(cfg.discord_app_id.clone(), cfg.overlay_port, tx.clone());
         let tabs = [tr("Alle", "All"), tr("★ Favoriten", "★ Favorites"), tr("Shows", "Shows")].map(String::from).to_vec();
 
         let (listen, today_secs) = stats::totals(&stats::load(), unix_now());
-        let app = App {
+        let app = Session {
             cfg,
             state,
             catalog,
@@ -222,15 +205,10 @@ impl App {
             tabs,
             tab: 0,
             search: String::new(),
-            searching: false,
             rows: Vec::new(),
             plan_start: 0,
-            list: ListState::default(),
-            hits: Hits::default(),
-            last_click: None,
+            selected: None,
             selected_at: Instant::now(),
-            show_help: false,
-            mini: false,
             stats: None,
             listened: 0.0,
             last_tick: Instant::now(),
@@ -241,10 +219,6 @@ impl App {
             player,
             publisher,
             last_published: None,
-            picker,
-            cover: None,
-            cover_url: None,
-            cover_cache: HashMap::new(),
             discord: None,
             status: None,
             tx,
@@ -281,7 +255,7 @@ impl App {
     }
 
     pub fn selected_channel(&self) -> Option<usize> {
-        match self.list.selected().and_then(|i| self.rows.get(i)) {
+        match self.selected.and_then(|i| self.rows.get(i)) {
             Some(Row::Channel(c)) => Some(*c),
             Some(Row::Show(s)) => self.show_channel(*s),
             _ => None,
@@ -289,17 +263,13 @@ impl App {
     }
 
     pub fn selected_show(&self) -> Option<&Show> {
-        match self.list.selected().and_then(|i| self.rows.get(i)) {
+        match self.selected.and_then(|i| self.rows.get(i)) {
             Some(Row::Show(s)) => self.shows.get(*s),
             _ => None,
         }
     }
 
-    fn activate(&mut self, c: usize) {
-        self.play_channel(c);
-    }
-
-    fn show_channel(&self, show: usize) -> Option<usize> {
+    pub fn show_channel(&self, show: usize) -> Option<usize> {
         let id = self.shows.get(show)?.channel_id;
         self.channels.iter().position(|c| c.id == id)
     }
@@ -315,7 +285,7 @@ impl App {
     // ------------------------------------------------------------ list building
 
     pub fn rebuild_rows(&mut self) {
-        let keep_show = self.list.selected().and_then(|i| self.rows.get(i)).and_then(|r| match r {
+        let keep_show = self.selected.and_then(|i| self.rows.get(i)).and_then(|r| match r {
             Row::Show(i) => self.shows.get(*i).map(|s| (s.name.clone(), s.channel_id)),
             _ => None,
         });
@@ -392,16 +362,16 @@ impl App {
             .and_then(|(n, c)| self.rows.iter().position(|r| matches!(r, Row::Show(i) if self.shows[*i].name == n && self.shows[*i].channel_id == c)))
             .or_else(|| keep.and_then(|c| self.rows.iter().position(|r| *r == Row::Channel(c))))
             .or_else(|| self.rows.iter().position(|r| r.is_item()));
-        self.list.select(idx);
+        self.selected = idx;
         self.selected_at = Instant::now();
     }
 
-    fn move_selection(&mut self, delta: isize) {
+    pub fn move_selection(&mut self, delta: isize) {
         if self.rows.is_empty() {
             return;
         }
         let len = self.rows.len() as isize;
-        let mut i = self.list.selected().unwrap_or(0) as isize;
+        let mut i = self.selected.unwrap_or(0) as isize;
         let step = delta.signum();
         let mut remaining = delta.abs();
         while remaining > 0 {
@@ -418,30 +388,35 @@ impl App {
         while matches!(self.rows.get(i as usize), Some(Row::Header(_))) {
             i -= step;
         }
-        self.list.select(Some(i.clamp(0, len - 1) as usize));
+        self.selected = Some(i.clamp(0, len - 1) as usize);
         self.selected_at = Instant::now();
     }
 
     /// Shows tab: 0 = first upcoming show, ±1 = first show of the next/previous day.
-    fn jump_day(&mut self, dir: isize) {
-        let cur = self.list.selected().unwrap_or(0);
+    pub fn jump_day(&mut self, dir: isize) {
+        let cur = self.selected.unwrap_or(0);
         let heads = || self.rows.iter().enumerate().skip(self.plan_start).filter(|(_, r)| matches!(r, Row::Header(_))).map(|(i, _)| i);
         let target = match dir {
             1 => heads().find(|&h| h > cur).map(|h| h + 1),
-            -1 => heads().filter(|&h| h + 1 < cur).last().map(|h| h + 1),
+            -1 => heads().rfind(|&h| h + 1 < cur).map(|h| h + 1),
             _ => None,
         };
         let first = || self.rows.iter().enumerate().skip(self.plan_start).find(|(_, r)| r.is_item()).map(|(i, _)| i);
         if let Some(i) = target.or_else(first) {
-            self.list.select(Some(i));
+            self.selected = Some(i);
             self.selected_at = Instant::now();
         }
     }
 
-    fn select_edge(&mut self, last: bool) {
+    pub fn select_edge(&mut self, last: bool) {
         let mut it = self.rows.iter().enumerate().filter(|(_, r)| r.is_item());
         let idx = if last { it.next_back() } else { it.next() }.map(|(i, _)| i);
-        self.list.select(idx);
+        self.selected = idx;
+        self.selected_at = Instant::now();
+    }
+
+    pub fn select_row(&mut self, idx: usize) {
+        self.selected = Some(idx);
         self.selected_at = Instant::now();
     }
 
@@ -539,18 +514,18 @@ impl App {
         }
     }
 
-    fn skip(&mut self, forward: bool) {
+    pub fn skip(&mut self, forward: bool) {
         let from = self.playing.as_ref().map(|p| p.channel).or(self.selected_channel());
         if let Some(next) = from.and_then(|c| self.neighbour(c, forward)) {
             self.play_channel(next);
             if let Some(i) = self.rows.iter().position(|r| *r == Row::Channel(next)) {
-                self.list.select(Some(i));
+                self.selected = Some(i);
                 self.selected_at = Instant::now();
             }
         }
     }
 
-    fn change_volume(&mut self, delta: i64) {
+    pub fn change_volume(&mut self, delta: i64) {
         self.state.volume = (self.state.volume + delta).clamp(0, 130);
         let _ = self.player.set_volume(self.state.volume);
         self.state.save();
@@ -658,7 +633,7 @@ impl App {
                 self.rebuild_rows();
                 if let Some(idx) = self.state.last_channel.clone().and_then(|k| self.channel_by_key(&k)) {
                     if let Some(i) = self.rows.iter().position(|r| *r == Row::Channel(idx)) {
-                        self.list.select(Some(i));
+                        self.selected = Some(i);
                     }
                     if self.cfg.autoplay {
                         self.play_channel(idx);
@@ -714,14 +689,6 @@ impl App {
                 self.discord = Some(ok);
             }
             AppEvent::Status(s) => self.set_status(s),
-            AppEvent::Cover(url, img) => {
-                if let Some(img) = img {
-                    self.cover_cache.insert(url.clone(), img);
-                }
-                if self.cover_url.as_deref() == Some(url.as_str()) {
-                    self.cover = self.cover_cache.get(&url).map(|i| self.picker.new_resize_protocol(i.clone()));
-                }
-            }
         }
     }
 
@@ -841,29 +808,6 @@ impl App {
             });
         }
 
-        // cover shown in the TUI: playing track, otherwise selected channel
-        let want = if self.playing.is_some() {
-            self.now_playing().cover_url
-        } else if self.selected_at.elapsed() > SELECT_DEBOUNCE {
-            self.selected_channel().and_then(|c| self.channels[c].image.clone())
-        } else {
-            self.cover_url.clone()
-        };
-        if want != self.cover_url {
-            self.cover_url = want.clone();
-            self.cover = None;
-            if let Some(url) = want {
-                if let Some(img) = self.cover_cache.get(&url) {
-                    self.cover = Some(self.picker.new_resize_protocol(img.clone()));
-                } else {
-                    spawn(&self.tx, move || {
-                        let img = api::get_bytes(&url).ok().and_then(|b| image::load_from_memory(&b).ok());
-                        AppEvent::Cover(url, img)
-                    });
-                }
-            }
-        }
-
         let np = self.now_playing();
         if self.last_published.as_ref() != Some(&np) {
             self.publisher.update(np.clone());
@@ -871,216 +815,45 @@ impl App {
         }
     }
 
-    // ------------------------------------------------------------ keys
-
-    pub fn on_key(&mut self, key: KeyEvent) {
-        if self.show_help {
-            self.show_help = false;
-            return;
-        }
-        if self.stats.is_some() {
-            self.on_stats_key(key);
-            return;
-        }
-        if self.searching {
-            match key.code {
-                KeyCode::Esc => {
-                    self.searching = false;
-                    self.search.clear();
-                    self.rebuild_rows();
-                }
-                KeyCode::Enter => {
-                    self.searching = false;
-                    if let Some(c) = self.selected_channel() {
-                        self.activate(c);
-                    }
-                }
-                KeyCode::Down => self.move_selection(1),
-                KeyCode::Up => self.move_selection(-1),
-                KeyCode::Backspace => {
-                    self.search.pop();
-                    self.rebuild_rows();
-                }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.search.push(c);
-                    self.rebuild_rows();
-                }
-                _ => {}
+    pub fn toggle_favorite(&mut self) {
+        if let Some(c) = self.selected_channel() {
+            let key = self.channels[c].key.clone();
+            if !self.state.favorites.remove(&key) {
+                self.state.favorites.insert(key);
             }
-            return;
-        }
-
-        match key.code {
-            KeyCode::Char('q') => self.quit = true,
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self.quit = true,
-            KeyCode::Esc if !self.search.is_empty() => {
-                self.search.clear();
+            self.state.save();
+            if self.tab == 1 {
                 self.rebuild_rows();
             }
-            KeyCode::Char('?') | KeyCode::F(1) => self.show_help = true,
-            KeyCode::Char('m') => self.mini = !self.mini,
-            KeyCode::Char('S') => {
-                let entries = stats::load();
-                let mut v = StatsView { entries, period: 0, page: 0, data: Stats::default() };
-                v.refresh();
-                self.stats = Some(v);
-            }
-            KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
-            KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
-            KeyCode::PageDown => self.move_selection(10),
-            KeyCode::PageUp => self.move_selection(-10),
-            KeyCode::Home | KeyCode::Char('g') => self.select_edge(false),
-            KeyCode::End | KeyCode::Char('G') => self.select_edge(true),
-            KeyCode::Enter => {
-                if let Some(c) = self.selected_channel() {
-                    self.activate(c);
-                }
-            }
-            KeyCode::Char(' ') => self.toggle(),
-            KeyCode::Char('s') => self.stop(),
-            KeyCode::Char('n') => self.skip(true),
-            KeyCode::Char('p') => self.skip(false),
-            KeyCode::Char('+') | KeyCode::Char('=') => self.change_volume(5),
-            KeyCode::Char('-') => self.change_volume(-5),
-            KeyCode::Char('f') => {
-                if let Some(c) = self.selected_channel() {
-                    let key = self.channels[c].key.clone();
-                    if !self.state.favorites.remove(&key) {
-                        self.state.favorites.insert(key);
-                    }
-                    self.state.save();
-                    if self.tab == 1 {
-                        self.rebuild_rows();
-                    }
-                }
-            }
-            KeyCode::Char('/') => {
-                self.searching = true;
-                self.search.clear();
-                self.rebuild_rows();
-            }
-            KeyCode::Char('r') => {
-                if !self.channels.is_empty() {
-                    let idx = (unix_now() as usize).wrapping_mul(2654435761) % self.channels.len();
-                    self.play_channel(idx);
-                }
-            }
-            KeyCode::Char('o') => {
-                // jump to the playing channel
-                if let Some(p) = &self.playing
-                    && let Some(i) = self.rows.iter().position(|r| *r == Row::Channel(p.channel))
-                {
-                    self.list.select(Some(i));
-                    self.selected_at = Instant::now();
-                }
-            }
-            KeyCode::Char('t') if self.tab == 2 => self.jump_day(0),
-            KeyCode::Char(']') if self.tab == 2 => self.jump_day(1),
-            KeyCode::Char('[') if self.tab == 2 => self.jump_day(-1),
-            KeyCode::Tab => self.set_tab((self.tab + 1) % self.tabs.len()),
-            KeyCode::BackTab => self.set_tab((self.tab + self.tabs.len() - 1) % self.tabs.len()),
-            KeyCode::Char(c @ '1'..='9') => {
-                let i = c as usize - '1' as usize;
-                if i < self.tabs.len() {
-                    self.set_tab(i);
-                }
-            }
-            _ => {}
         }
     }
 
-    pub fn on_mouse(&mut self, m: MouseEvent) {
-        if self.show_help {
-            if matches!(m.kind, MouseEventKind::Down(_)) {
-                self.show_help = false;
-            }
-            return;
-        }
-        if self.stats.is_some() {
-            return;
-        }
-        let pos = Position::new(m.column, m.row);
-        let h = &self.hits;
-        let (list, vol, now) = (h.list, h.vol, h.now);
-        match m.kind {
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let dir = if m.kind == MouseEventKind::ScrollUp { -1 } else { 1 };
-                if list.contains(pos) {
-                    self.move_selection(dir * 3);
-                } else if now.contains(pos) {
-                    self.change_volume(-dir as i64 * 5);
-                }
-            }
-            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) => {
-                if vol.contains(pos) {
-                    let v = (pos.x - vol.x) as i64 * 100 / (vol.width as i64 - 1).max(1);
-                    self.change_volume(v - self.state.volume);
-                } else if m.kind == MouseEventKind::Down(MouseButton::Left) {
-                    self.on_click(pos);
-                }
-            }
-            _ => {}
+    pub fn play_random(&mut self) {
+        if !self.channels.is_empty() {
+            let idx = (unix_now() as usize).wrapping_mul(2654435761) % self.channels.len();
+            self.play_channel(idx);
         }
     }
 
-    fn on_click(&mut self, pos: Position) {
-        let h = &self.hits;
-        if let Some(i) = h.tabs.iter().position(|r| r.contains(pos)) {
-            self.searching = false;
-            self.set_tab(i);
-        } else if let Some(i) = h.ctl.iter().position(|r| r.contains(pos)) {
-            match i {
-                0 => self.skip(false),
-                1 => self.toggle(),
-                _ => self.skip(true),
-            }
-        } else if h.list.contains(pos) {
-            let idx = self.list.offset() + (pos.y - h.list.y) as usize;
-            // double-click plays channels and live shows; upcoming shows only select (Enter plays)
-            let (selectable, play) = match self.rows.get(idx) {
-                Some(Row::Channel(c)) => (true, Some(*c)),
-                Some(Row::Show(s)) => (true, if idx < self.plan_start { self.show_channel(*s) } else { None }),
-                _ => (false, None),
-            };
-            if selectable {
-                self.searching = false;
-                self.list.select(Some(idx));
-                self.selected_at = Instant::now();
-                let double = self.last_click.is_some_and(|(t, i)| i == idx && t.elapsed() < DOUBLE_CLICK);
-                self.last_click = if double { None } else { Some((Instant::now(), idx)) };
-                if let (true, Some(c)) = (double, play) {
-                    self.activate(c);
-                }
-            }
+    pub fn jump_to_playing(&mut self) {
+        if let Some(p) = &self.playing
+            && let Some(i) = self.rows.iter().position(|r| *r == Row::Channel(p.channel))
+        {
+            self.select_row(i);
         }
     }
 
-    fn on_stats_key(&mut self, key: KeyEvent) {
-        let Some(v) = self.stats.as_mut() else { return };
-        let n = Period::ALL.len();
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q' | 'S') => self.stats = None,
-            KeyCode::Tab => v.page = (v.page + 1) % 3,
-            KeyCode::BackTab => v.page = (v.page + 2) % 3,
-            KeyCode::Right | KeyCode::Char('l') => {
-                v.period = (v.period + 1) % n;
-                v.refresh();
-            }
-            KeyCode::Left | KeyCode::Char('h') => {
-                v.period = (v.period + n - 1) % n;
-                v.refresh();
-            }
-            KeyCode::Char(c @ '1'..='5') => {
-                v.period = c as usize - '1' as usize;
-                v.refresh();
-            }
-            _ => {}
-        }
-    }
-
-    fn set_tab(&mut self, t: usize) {
-        self.tab = t;
+    pub fn set_tab(&mut self, tab: usize) {
+        self.tab = tab;
         self.search.clear();
         self.rebuild_rows();
+    }
+
+    pub fn open_stats(&mut self) {
+        self.stats = Some(StatsView::new());
+    }
+
+    pub fn selection_settled(&self) -> bool {
+        self.selected_at.elapsed() > SELECT_DEBOUNCE
     }
 }

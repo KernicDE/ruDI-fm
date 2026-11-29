@@ -2325,23 +2325,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "rudi-fm"
-version = "0.7.3"
+name = "rudi-core"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
- "crossterm",
  "dirs",
  "discord-rich-presence",
  "image",
- "ratatui",
- "ratatui-image",
  "serde",
  "serde_json",
  "souvlaki",
  "tiny_http",
  "toml",
  "ureq",
+]
+
+[[package]]
+name = "rudi-tui"
+version = "0.8.0"
+dependencies = [
+ "anyhow",
+ "crossterm",
+ "image",
+ "ratatui",
+ "ratatui-image",
+ "rudi-core",
+ "serde_json",
 ]
 
 [[package]]

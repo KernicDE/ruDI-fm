@@ -78,9 +78,9 @@ impl Config {
         cfg.listen_key = listen_key_from_env().unwrap_or_default();
         if cfg.listen_key.is_empty() {
             bail!(
-                "{} {}",
+                "{} {}: DIFM_LISTEN_KEY=<key>",
                 crate::i18n::tr("DIFM_LISTEN_KEY fehlt. Eintragen in ./.env oder", "DIFM_LISTEN_KEY missing. Add it to ./.env or"),
-                format!("{}: DIFM_LISTEN_KEY=<key>", config_dir().join(".env").display())
+                config_dir().join(".env").display()
             );
         }
         Ok(cfg)

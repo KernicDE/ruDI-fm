@@ -1,0 +1,23 @@
+[package]
+name = "rudi-core"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+discord-rich-presence.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tiny_http.workspace = true
+toml.workspace = true
+ureq.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+souvlaki = { version = "0.8.3", default-features = false, features = ["use_zbus"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+souvlaki = { version = "0.8.3", default-features = false }

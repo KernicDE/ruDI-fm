@@ -228,10 +228,10 @@ fn publish_loop(
         if !np_changed && !cover_changed {
             // MPRIS clients (playerctl, OBS overlays) read Position as a stored value, so it
             // must be refreshed while playing, otherwise it stays at the track-start value.
-            if current.playing {
-                if let Some(c) = controls.as_mut() {
-                    let _ = c.set_playback(MediaPlayback::Playing { progress: track_progress(&current) });
-                }
+            if current.playing
+                && let Some(c) = controls.as_mut()
+            {
+                let _ = c.set_playback(MediaPlayback::Playing { progress: track_progress(&current) });
             }
             continue;
         }

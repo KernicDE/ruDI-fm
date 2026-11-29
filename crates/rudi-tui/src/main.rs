@@ -1,13 +1,5 @@
-mod api;
 mod app;
-mod config;
-mod data;
-mod i18n;
-mod nowplaying;
-mod player;
-mod stats;
 mod ui;
-mod updater;
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -15,24 +7,10 @@ use std::time::Duration;
 use anyhow::Result;
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
 use ratatui_image::picker::Picker;
+use rudi_core::config::{Config, State};
+use rudi_core::{AppEvent, i18n, stats, updater};
 
-use api::{Channel, Track};
 use app::App;
-use config::{Config, State};
-use player::PlayerEvent;
-
-pub enum AppEvent {
-    Channels(Result<Vec<Channel>, String>),
-    Shows(Result<Vec<api::Show>, String>),
-    ShowDesc(String, String),
-    History(u64, Vec<Track>),
-    Streams(String, Result<Vec<String>, String>),
-    Cover(String, Option<image::DynamicImage>),
-    Player(PlayerEvent),
-    Media(souvlaki::MediaControlEvent),
-    Discord(bool),
-    Status(String),
-}
 
 fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--version" || a == "-V") {
@@ -102,7 +80,8 @@ fn check_mpv() {
 
 fn run(terminal: &mut ratatui::DefaultTerminal, cfg: Config, state: State, picker: Picker) -> Result<()> {
     let (tx, rx) = mpsc::channel();
-    let mut app = App::new(cfg, state, picker, tx.clone())?;
+    let (cover_tx, cover_rx) = mpsc::channel();
+    let mut app = App::new(cfg, state, picker, tx.clone(), cover_tx)?;
     std::thread::spawn(move || {
         if updater::available() {
             let _ = tx.send(AppEvent::Status(i18n::tr("Update verfügbar: im Terminal `rudi-fm update` ausführen", "Update available: run `rudi-fm update` in a terminal").into()));
@@ -112,6 +91,9 @@ fn run(terminal: &mut ratatui::DefaultTerminal, cfg: Config, state: State, picke
     while !app.quit {
         while let Ok(ev) = rx.try_recv() {
             app.handle(ev);
+        }
+        while let Ok((url, img)) = cover_rx.try_recv() {
+            app.handle_cover(url, img);
         }
         app.tick();
         terminal.draw(|f| ui::draw(f, &mut app))?;

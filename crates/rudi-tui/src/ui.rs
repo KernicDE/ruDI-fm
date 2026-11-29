@@ -5,10 +5,12 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Bar, BarChart, BarGroup, Block, BorderType, Borders, Clear, LineGauge, List, ListItem, Padding, Paragraph, Sparkline, Tabs, Wrap};
 use ratatui_image::{Resize, StatefulImage};
 
-use crate::app::{App, Row};
-use crate::i18n::tr;
-use crate::nowplaying::unix_now;
-use crate::stats::fmt_dur;
+use rudi_core::i18n::tr;
+use rudi_core::nowplaying::unix_now;
+use rudi_core::stats::fmt_dur;
+use rudi_core::Row;
+
+use crate::app::App;
 
 const ACCENT: Color = Color::Rgb(63, 169, 245);
 const ACCENT_DIM: Color = Color::Rgb(30, 80, 120);
@@ -52,9 +54,9 @@ fn ago(started: i64) -> String {
     let d = (unix_now() - started).max(0);
     match d {
         0..=59 => tr("gerade", "just now").into(),
-        60..=3599 if crate::i18n::en() => format!("{} min ago", d / 60),
+        60..=3599 if rudi_core::i18n::en() => format!("{} min ago", d / 60),
         60..=3599 => format!("vor {} min", d / 60),
-        _ if crate::i18n::en() => format!("{} h ago", d / 3600),
+        _ if rudi_core::i18n::en() => format!("{} h ago", d / 3600),
         _ => format!("vor {} h", d / 3600),
     }
 }
@@ -178,7 +180,7 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
                 let is_playing = ch.is_some() && playing == ch;
                 let in_live = row_idx < app.plan_start;
                 let marker = if is_playing { Span::styled("▶ ", Style::new().fg(OK).bold()) } else { Span::raw("  ") };
-                let (when, when_style) = if in_live { ("LIVE".to_string(), Style::new().fg(OK).bold()) } else { (crate::app::hm(sh.next_start), Style::new().fg(MUTED)) };
+                let (when, when_style) = if in_live { ("LIVE".to_string(), Style::new().fg(OK).bold()) } else { (rudi_core::hm(sh.next_start), Style::new().fg(MUTED)) };
                 let avail = area.width.saturating_sub(2) as usize;
                 let name_w = (avail * 2 / 5).clamp(12, 32).min(avail.saturating_sub(12));
                 let rest_w = avail.saturating_sub(2 + 6 + name_w + 1);
@@ -364,7 +366,7 @@ fn draw_show(f: &mut Frame, app: &App, area: Rect) {
     text.push_line(Line::default());
     text.extend(labeled(tr("Kanal:", "Channel:"), chan, width));
     if sh.next_start > 0 {
-        let next = format!("{} {} {}", crate::app::weekday(sh.next_start), crate::app::date(sh.next_start), crate::app::hm(sh.next_start));
+        let next = format!("{} {} {}", rudi_core::weekday(sh.next_start), rudi_core::date(sh.next_start), rudi_core::hm(sh.next_start));
         text.extend(labeled(tr("Nächste Sendung:", "Next broadcast:"), &next, width));
     }
     if !sh.schedule.is_empty() {
@@ -383,7 +385,7 @@ fn draw_show(f: &mut Frame, app: &App, area: Rect) {
         text.push_line(Line::from(Span::styled(l.to_string(), Style::new().fg(FG))));
     }
     text.push_line(Line::default());
-    let hint = match (sh.live, crate::i18n::en()) {
+    let hint = match (sh.live, rudi_core::i18n::en()) {
         (true, false) => "Enter: Kanal anhören",
         (false, false) => "Enter: Kanal anhören (die Show startet später)",
         (true, true) => "Enter: listen to the channel",
@@ -600,7 +602,7 @@ fn draw_stats(f: &mut Frame, app: &App) {
 
     let tab_style = Style::new().fg(ACCENT).bold().add_modifier(Modifier::UNDERLINED);
     f.render_widget(
-        Tabs::new(crate::stats::Period::ALL.iter().map(|p| Line::from(p.label(now))))
+        Tabs::new(rudi_core::stats::Period::ALL.iter().map(|p| Line::from(p.label(now))))
             .select(v.period)
             .style(Style::new().fg(MUTED))
             .highlight_style(tab_style)
