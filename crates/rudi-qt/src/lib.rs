@@ -1350,3 +1350,46 @@ fn load_cover(key: &CoverKey) -> Option<image::RgbaImage> {
     let _ = fs::write(path, image.as_raw());
     Some(image)
 }
+
+#[repr(C)]
+pub struct RudiExisting {
+    pub pid: u32,
+    pub kind: i32,
+    pub error: i32,
+}
+
+/// # Safety
+/// `existing` must be null or point to writable `RudiExisting` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rudi_instance_acquire(
+    existing: *mut RudiExisting,
+) -> *mut rudi_core::instance::InstanceGuard {
+    match rudi_core::instance::acquire() {
+        Ok(guard) => Box::into_raw(Box::new(guard)),
+        Err(error) => {
+            if !existing.is_null() {
+                let kind = match error.kind {
+                    Some(rudi_core::instance::InstanceKind::Tui) => 1,
+                    Some(rudi_core::instance::InstanceKind::Gui) => 2,
+                    None => 0,
+                };
+                let info = RudiExisting {
+                    pid: error.pid.unwrap_or(0),
+                    kind,
+                    error: i32::from(error.error.is_some()),
+                };
+                unsafe { existing.write(info) };
+            }
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// # Safety
+/// `guard` must be null or a live pointer returned by `rudi_instance_acquire`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rudi_instance_release(guard: *mut rudi_core::instance::InstanceGuard) {
+    if !guard.is_null() {
+        unsafe { drop(Box::from_raw(guard)) };
+    }
+}

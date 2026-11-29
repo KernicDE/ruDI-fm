@@ -2,6 +2,7 @@ pub mod api;
 pub mod config;
 pub mod data;
 pub mod i18n;
+pub mod instance;
 pub mod nowplaying;
 pub mod player;
 mod session;

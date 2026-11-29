@@ -8,6 +8,7 @@ use anyhow::Result;
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
 use ratatui_image::picker::Picker;
 use rudi_core::config::{Config, State};
+use rudi_core::instance::{self, InstanceKind};
 use rudi_core::{AppEvent, i18n, stats, updater};
 
 use app::App;
@@ -19,6 +20,13 @@ fn main() -> Result<()> {
     }
     let args: Vec<String> = std::env::args().collect();
     i18n::init("auto");
+    if args.iter().skip(1).any(|a| a == "--help" || a == "-h") {
+        println!(
+            "ruDI.FM {}\n\nAufruf: rudi-fm [update|stats [--csv|--json]]\n\nOptionen:\n  -h, --help     Hilfe anzeigen\n  -V, --version  Version anzeigen",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
     if args.get(1).is_some_and(|a| a == "update") {
         return updater::run();
     }
@@ -31,6 +39,38 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
+    let _instance = match instance::acquire() {
+        Ok(guard) => guard,
+        Err(existing) => {
+            if let Some(error) = existing.error {
+                eprintln!(
+                    "ruDI.FM: {} {error}",
+                    i18n::tr(
+                        "Instanzsperre konnte nicht erstellt werden:",
+                        "could not create the instance lock:"
+                    )
+                );
+            } else {
+                match (existing.pid, existing.kind) {
+                    (Some(pid), Some(kind)) => {
+                        let kind = match kind {
+                            InstanceKind::Tui => "TUI",
+                            InstanceKind::Gui => "GUI",
+                        };
+                        eprintln!(
+                            "{} (PID {pid}, {kind}).",
+                            i18n::tr("ruDI.FM läuft bereits", "ruDI.FM is already running")
+                        );
+                    }
+                    _ => eprintln!(
+                        "{}",
+                        i18n::tr("ruDI.FM läuft bereits.", "ruDI.FM is already running.")
+                    ),
+                }
+            }
+            std::process::exit(1);
+        }
+    };
     let cfg = match Config::load() {
         Ok(c) => c,
         Err(e) => {

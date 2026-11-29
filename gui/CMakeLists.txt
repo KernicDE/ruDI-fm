@@ -11,7 +11,7 @@ endif()
 
 option(WITH_KF6 "Use KStatusNotifierItem instead of QSystemTrayIcon" OFF)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 find_package(Corrosion REQUIRED)
 find_package(CxxQt 0.10 QUIET)
 if(NOT CxxQt_FOUND)
@@ -47,7 +47,7 @@ add_executable(rudi-fm-gui
     src/ElidedLabel.cpp
     src/VisualizerWidget.cpp
 )
-target_link_libraries(rudi-fm-gui PRIVATE rudi_qt Qt6::Widgets)
+target_link_libraries(rudi-fm-gui PRIVATE rudi_qt Qt6::Widgets Qt6::Network)
 if(WITH_KF6)
     target_compile_definitions(rudi-fm-gui PRIVATE WITH_KF6)
     target_link_libraries(rudi-fm-gui PRIVATE KF6::StatusNotifierItem KF6::Notifications)

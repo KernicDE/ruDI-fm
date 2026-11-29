@@ -11,10 +11,13 @@
 #include <QtCore/QDebug>
 #include <QtCore/QDir>
 #include <QtCore/QItemSelectionModel>
+#include <QtCore/QLocale>
 #include <QtCore/QPersistentModelIndex>
 #include <QtCore/QSettings>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
+#include <QtNetwork/QLocalServer>
+#include <QtNetwork/QLocalSocket>
 #include <QtGui/QAction>
 #include <QtGui/QIcon>
 #include <QtGui/QImage>
@@ -25,6 +28,7 @@
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListView>
+#include <QtWidgets/QMessageBox>
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QStackedWidget>
@@ -34,9 +38,67 @@
 #include <QtWidgets/QToolButton>
 #include <QtWidgets/QTreeView>
 
+#include <cstdint>
 #include <cstdio>
 
+#ifdef Q_OS_WIN
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
+extern "C" {
+struct RudiExisting
+{
+    std::uint32_t pid;
+    std::int32_t kind;
+    std::int32_t error;
+};
+void* rudi_instance_acquire(RudiExisting* existing);
+void rudi_instance_release(void* guard);
+}
+
 namespace {
+QString existingMessage(const RudiExisting& existing)
+{
+    const bool german = QLocale::system().language() == QLocale::German;
+    const QString kind = existing.kind == 1 ? QStringLiteral("TUI")
+        : existing.kind == 2                  ? QStringLiteral("GUI")
+                                              : QString();
+    if (existing.pid != 0 && !kind.isEmpty()) {
+        return german ? QStringLiteral("ruDI.FM läuft bereits (PID %1, %2).").arg(existing.pid).arg(kind)
+                      : QStringLiteral("ruDI.FM is already running (PID %1, %2).").arg(existing.pid).arg(kind);
+    }
+    return german ? QStringLiteral("ruDI.FM läuft bereits.")
+                  : QStringLiteral("ruDI.FM is already running.");
+}
+
+QString lockErrorMessage()
+{
+    return QLocale::system().language() == QLocale::German
+        ? QStringLiteral("ruDI.FM konnte die Instanzsperre nicht erstellen.")
+        : QStringLiteral("ruDI.FM could not create the instance lock.");
+}
+
+bool terminalConnected()
+{
+#ifdef Q_OS_WIN
+    return _isatty(_fileno(stdin)) || _isatty(_fileno(stdout)) || _isatty(_fileno(stderr));
+#else
+    return isatty(fileno(stdin)) || isatty(fileno(stdout)) || isatty(fileno(stderr));
+#endif
+}
+
+void activateExistingGui()
+{
+    QLocalSocket socket;
+    socket.connectToServer(QStringLiteral("rudi-fm-gui"));
+    if (socket.waitForConnected(500)) {
+        socket.write("raise\n");
+        socket.waitForBytesWritten(500);
+    }
+}
+
 class Selftest : public QObject
 {
 public:
@@ -506,14 +568,41 @@ int main(int argc, char** argv)
     const bool selftest = QCoreApplication::arguments().contains(QStringLiteral("--selftest"));
     QTemporaryDir settingsDirectory;
     QTemporaryDir stateDirectory;
+    QTemporaryDir runtimeDirectory;
     if (selftest) {
-        if (!settingsDirectory.isValid() || !stateDirectory.isValid()) {
-            std::fprintf(stderr, "SELBSTTEST FEHLER: Temporäre Settings-/State-Verzeichnisse konnten nicht angelegt werden\n");
+        if (!settingsDirectory.isValid() || !stateDirectory.isValid() || !runtimeDirectory.isValid()) {
+            std::fprintf(stderr, "SELBSTTEST FEHLER: Temporäre Settings-/State-/Runtime-Verzeichnisse konnten nicht angelegt werden\n");
             return 1;
         }
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDirectory.path());
         qputenv("XDG_STATE_HOME", stateDirectory.path().toUtf8());
+        qputenv("XDG_RUNTIME_DIR", runtimeDirectory.path().toUtf8());
+    }
+
+    RudiExisting existing{};
+    void* instanceGuard = rudi_instance_acquire(&existing);
+    if (instanceGuard == nullptr) {
+        if (existing.error == 0 && existing.kind == 2) {
+            activateExistingGui();
+            return 0;
+        }
+        const QString message = existing.error != 0 ? lockErrorMessage() : existingMessage(existing);
+        std::fprintf(stderr, "%s\n", qPrintable(message));
+        if (!terminalConnected()) {
+            QMessageBox::warning(nullptr, QStringLiteral("ruDI.FM"), message);
+        }
+        return 1;
+    }
+
+    QLocalServer activationServer;
+    if (!selftest && !activationServer.listen(QStringLiteral("rudi-fm-gui"))) {
+        QLocalServer::removeServer(QStringLiteral("rudi-fm-gui"));
+        if (!activationServer.listen(QStringLiteral("rudi-fm-gui"))) {
+            std::fprintf(stderr, "ruDI.FM: Lokaler Aktivierungsserver konnte nicht gestartet werden.\n");
+            rudi_instance_release(instanceGuard);
+            return 1;
+        }
     }
 
     ChannelModel model;
@@ -522,6 +611,12 @@ int main(int argc, char** argv)
     CoverService coverService;
     CoverCache covers(&coverService);
     MainWindow window(&model, &shows, &player, &covers);
+    QObject::connect(&activationServer, &QLocalServer::newConnection, &window, [&activationServer, &window] {
+        while (QLocalSocket* socket = activationServer.nextPendingConnection()) {
+            socket->deleteLater();
+        }
+        window.showAndRaise();
+    });
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &player, &PlayerController::shutdown);
     window.show();
 
@@ -538,5 +633,6 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "SELBSTTEST OK: Fenstergröße, Splitter, Details und Tab in QSettings gespeichert\n");
         }
     }
+    rudi_instance_release(instanceGuard);
     return result;
 }
