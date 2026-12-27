@@ -97,6 +97,10 @@ Plasma-Medienwidget und Medientasten funktionieren direkt: Play/Pause = Start/St
 
 ```bash
 playerctl -p rudi_fm metadata
+playerctl -p rudi_fm volume 0.4                  # Lautstärke 40 %
+playerctl -p rudi_fm open rudi:channel/goapsy    # Kanal nach Schlüssel (~/.cache/rudi-fm/channels.json)
+playerctl -p rudi_fm open rudi:random            # Zufälliger Kanal
+playerctl -p rudi_fm open rudi:favorite          # Laufenden Kanal als Favorit an/aus
 ```
 
 ### OBS

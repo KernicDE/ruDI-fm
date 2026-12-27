@@ -795,8 +795,32 @@ impl Session {
                 let target = (v * 100.0).round() as i64;
                 self.change_volume(target - self.state.volume);
             }
+            MediaControlEvent::OpenUri(uri) => self.open_uri(&uri),
             MediaControlEvent::Quit => self.quit = true,
             _ => {}
+        }
+    }
+
+    /// Remote control: `rudi:channel/<key>`, `rudi:random`, `rudi:favorite` (toggles the playing channel).
+    fn open_uri(&mut self, uri: &str) {
+        match uri.strip_prefix("rudi:") {
+            Some("random") => self.play_random(),
+            Some("favorite") => {
+                if let Some(c) = self.playing.as_ref().map(|p| p.channel) {
+                    self.toggle_favorite_channel(c);
+                }
+            }
+            Some(rest) => {
+                let Some(key) = rest.strip_prefix("channel/") else { return };
+                if self.loading {
+                    // same path as toggle(): starts as soon as the channel list is there
+                    self.state.last_channel = Some(key.to_string());
+                    self.cfg.autoplay = true;
+                } else if let Some(idx) = self.channel_by_key(key) {
+                    self.play_channel(idx);
+                }
+            }
+            None => {}
         }
     }
 
