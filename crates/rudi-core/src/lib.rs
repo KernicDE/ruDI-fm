@@ -5,6 +5,7 @@ pub mod i18n;
 pub mod instance;
 pub mod nowplaying;
 pub mod player;
+pub mod remote;
 mod session;
 pub mod stats;
 pub mod updater;
@@ -22,6 +23,7 @@ pub enum AppEvent {
     Streams(String, Result<Vec<String>, String>),
     Player(PlayerEvent),
     Media(souvlaki::MediaControlEvent),
+    Remote(remote::Command, std::sync::mpsc::Sender<remote::Reply>),
     Discord(bool),
     Status(String),
 }

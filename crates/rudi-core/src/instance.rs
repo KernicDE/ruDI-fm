@@ -130,21 +130,26 @@ fn write_owner(file: &mut File, kind: InstanceKind) -> io::Result<()> {
 }
 
 fn lock_path() -> PathBuf {
+    runtime_file("lock")
+}
+
+/// Laufzeitdatei des angemeldeten Nutzers, z. B. Sperre (`lock`) oder Steuer-Socket (`ctl`).
+pub(crate) fn runtime_file(extension: &str) -> PathBuf {
     if let Some(directory) = dirs::runtime_dir() {
-        return directory.join("rudi-fm.lock");
+        return directory.join(format!("rudi-fm.{extension}"));
     }
     #[cfg(unix)]
     {
         let uid = unsafe { libc::getuid() };
-        std::env::temp_dir().join(format!("rudi-fm-{uid}.lock"))
+        std::env::temp_dir().join(format!("rudi-fm-{uid}.{extension}"))
     }
     #[cfg(not(unix))]
     {
-        std::env::temp_dir().join("rudi-fm.lock")
+        std::env::temp_dir().join(format!("rudi-fm.{extension}"))
     }
 }
 
-fn current_kind() -> InstanceKind {
+pub(crate) fn current_kind() -> InstanceKind {
     let gui = std::env::current_exe()
         .ok()
         .and_then(|path| path.file_stem().map(|name| name.to_ascii_lowercase()))

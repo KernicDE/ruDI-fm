@@ -12,6 +12,7 @@ use crate::data::Catalog;
 use crate::i18n::tr;
 use crate::nowplaying::{NowPlaying, Publisher, unix_now};
 use crate::player::{Player, PlayerEvent};
+use crate::remote::{self, Command, Reply};
 use crate::stats::{self, Entry, Period, Stats};
 
 const HISTORY_MAX_AGE: Duration = Duration::from_secs(60);
@@ -167,6 +168,8 @@ pub struct Session {
     player: Player,
     publisher: Publisher,
     last_published: Option<NowPlaying>,
+    /// Entfernt den Steuer-Socket beim Beenden.
+    _remote: Option<remote::Server>,
 
     pub discord: Option<bool>,
     pub status: Option<(String, Instant)>,
@@ -193,7 +196,9 @@ impl Session {
         let tabs = [tr("Alle", "All"), tr("★ Favoriten", "★ Favorites"), tr("Shows", "Shows")].map(String::from).to_vec();
 
         let (listen, today_secs) = stats::totals(&stats::load(), unix_now());
-        let app = Session {
+        let remote = remote::Server::start(tx.clone());
+        let remote_error = remote.as_ref().err().map(|e| format!("{} {e}", tr("Fernsteuerung:", "Remote control:")));
+        let mut app = Session {
             cfg,
             state,
             catalog,
@@ -226,6 +231,7 @@ impl Session {
             player,
             publisher,
             last_published: None,
+            _remote: remote.ok(),
             discord: None,
             status: None,
             tx,
@@ -233,6 +239,9 @@ impl Session {
         };
         spawn(&app.tx, || AppEvent::Channels(api::fetch_channels().map_err(|e| e.to_string())));
         spawn(&app.tx, || AppEvent::Shows(api::fetch_shows().map_err(|e| e.to_string())));
+        if let Some(error) = remote_error {
+            app.set_status(error);
+        }
         Ok(app)
     }
 
@@ -738,6 +747,9 @@ impl Session {
             }
             AppEvent::Player(pe) => self.on_player(pe),
             AppEvent::Media(me) => self.on_media(me),
+            AppEvent::Remote(command, reply) => {
+                let _ = reply.send(self.on_remote(command));
+            }
             AppEvent::Discord(ok) => {
                 if !ok && self.discord != Some(false) {
                     self.set_status(tr("Discord Rich Presence nicht verbunden", "Discord Rich Presence not connected"));
@@ -799,6 +811,66 @@ impl Session {
             MediaControlEvent::Quit => self.quit = true,
             _ => {}
         }
+    }
+
+    /// `rudi-fm remote …`, Befehle siehe `remote::Command`.
+    fn on_remote(&mut self, command: Command) -> Reply {
+        let loading = || Err(tr("Kanalliste lädt noch", "Channels are still loading").to_string());
+        let silent = || Err(tr("Es läuft nichts", "Nothing is playing").to_string());
+        match command {
+            Command::Status => {
+                let np = self.now_playing();
+                let favorite = self.state.favorites.contains(&np.channel_key);
+                return Ok(serde_json::json!({
+                    "loading": self.loading,
+                    "playing": np.playing,
+                    "audio": self.playing.as_ref().is_some_and(|p| p.audio),
+                    "channel": np.channel,
+                    "channel_key": np.channel_key,
+                    "artist": np.artist,
+                    "title": np.title,
+                    "favorite": favorite,
+                    "volume": self.state.volume,
+                })
+                .to_string());
+            }
+            Command::Play => {
+                if self.playing.is_none() {
+                    self.toggle();
+                }
+            }
+            Command::Stop => self.stop(),
+            Command::Toggle => self.toggle(),
+            Command::Next | Command::Previous | Command::Random if self.loading => return loading(),
+            Command::Next => self.skip(true),
+            Command::Previous => self.skip(false),
+            Command::Random => self.play_random(),
+            Command::Favorite => match self.playing.as_ref().map(|p| p.channel) {
+                Some(channel) => self.toggle_favorite_channel(channel),
+                None => return silent(),
+            },
+            Command::Channel(_) if self.loading => return loading(),
+            Command::Channel(wanted) => {
+                let lower = wanted.to_lowercase();
+                let found = self.channel_by_key(&lower).or_else(|| self.channels.iter().position(|c| c.name.to_lowercase() == lower));
+                match found {
+                    Some(channel) => self.play_channel(channel),
+                    None => return Err(format!("{} {wanted}", tr("Unbekannter Kanal:", "Unknown channel:"))),
+                }
+            }
+            Command::Volume(target) => self.change_volume(target - self.state.volume),
+            Command::VolumeBy(delta) => {
+                let target = self.state.volume.saturating_add(delta).clamp(0, 100);
+                self.change_volume(target - self.state.volume);
+            }
+            Command::Quit => {
+                if crate::instance::current_kind() == crate::instance::InstanceKind::Gui {
+                    return Err(tr("Die GUI bitte über ihr Fenster beenden", "Please quit the GUI from its window").to_string());
+                }
+                self.quit = true;
+            }
+        }
+        Ok(String::new())
     }
 
     /// Remote control: `rudi:channel/<key>`, `rudi:random`, `rudi:favorite` (toggles the playing channel).

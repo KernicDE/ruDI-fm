@@ -1,4 +1,6 @@
 mod app;
+#[cfg(target_os = "macos")]
+mod mac;
 mod ui;
 
 use std::sync::mpsc;
@@ -9,6 +11,7 @@ use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, Key
 use ratatui_image::picker::Picker;
 use rudi_core::config::{Config, State};
 use rudi_core::instance::{self, InstanceKind};
+use rudi_core::remote::{self, SendError};
 use rudi_core::{AppEvent, i18n, stats, updater};
 
 use app::App;
@@ -22,7 +25,7 @@ fn main() -> Result<()> {
     i18n::init("auto");
     if args.iter().skip(1).any(|a| a == "--help" || a == "-h") {
         println!(
-            "ruDI.FM {}\n\nAufruf: rudi-fm [update|stats [--csv|--json]]\n\nOptionen:\n  -h, --help     Hilfe anzeigen\n  -V, --version  Version anzeigen",
+            "ruDI.FM {}\n\nAufruf: rudi-fm [update|stats [--csv|--json]|remote <Befehl>]\n\nremote steuert die laufende Instanz:\n  status, play, stop, toggle, next, previous, random, favorite, quit\n  channel <Schlüssel oder Name>, volume <0-100|+N|-N>\n\nOptionen:\n  -h, --help     Hilfe anzeigen\n  -V, --version  Version anzeigen",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
@@ -36,6 +39,21 @@ fn main() -> Result<()> {
             Some("--csv") => stats::print_csv(&entries),
             Some("--json") => println!("{}", serde_json::to_string_pretty(&entries)?),
             _ => stats::print_summary(&entries),
+        }
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|a| a == "remote") {
+        match remote::send(&args[2..].join(" ")) {
+            Ok(text) if text.is_empty() => {}
+            Ok(text) => println!("{text}"),
+            Err(SendError::NotRunning) => {
+                eprintln!("{}", i18n::tr("ruDI.FM läuft nicht.", "ruDI.FM is not running."));
+                std::process::exit(2);
+            }
+            Err(SendError::Failed(e)) => {
+                eprintln!("ruDI.FM: {e}");
+                std::process::exit(1);
+            }
         }
         return Ok(());
     }
@@ -80,6 +98,8 @@ fn main() -> Result<()> {
     };
     let state = State::load();
     check_mpv();
+    #[cfg(target_os = "macos")]
+    mac::init();
 
     let mut terminal = ratatui::init();
     // Graphics protocol (Kitty, Sixel, …) must be queried after entering the alternate screen.
@@ -129,6 +149,8 @@ fn run(terminal: &mut ratatui::DefaultTerminal, cfg: Config, state: State, picke
     });
 
     while !app.quit {
+        #[cfg(target_os = "macos")]
+        mac::pump();
         while let Ok(ev) = rx.try_recv() {
             app.handle(ev);
         }

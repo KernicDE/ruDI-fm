@@ -103,6 +103,21 @@ playerctl -p rudi_fm open rudi:random            # Zufälliger Kanal
 playerctl -p rudi_fm open rudi:favorite          # Laufenden Kanal als Favorit an/aus
 ```
 
+### Fernsteuerung (`rudi-fm remote`, Linux und macOS)
+Steuert die laufende Instanz, egal ob TUI oder GUI. Exit-Code 0 = ausgeführt, 1 = Fehler, 2 = ruDI.FM läuft nicht.
+
+```bash
+rudi-fm remote status                    # JSON: Kanal, Titel, Artist, Lautstärke, Favorit
+rudi-fm remote channel vocaltrance       # Schlüssel oder Name („Vocal Trance“)
+rudi-fm remote volume 40                 # auch +10 und -10
+rudi-fm remote play                      # stop, toggle, next, previous, random, favorite, quit (nur TUI)
+```
+
+Der Socket liegt neben der Instanzsperre (`$XDG_RUNTIME_DIR/rudi-fm.ctl`, macOS: `$TMPDIR/rudi-fm-<uid>.ctl`) und gehört nur dem eigenen Nutzer.
+
+### Medientasten (macOS)
+Play/Pause, Weiter und Zurück sowie das Kontrollzentrum steuern auch die TUI.
+
 ### OBS
 Drei Wege, je nach Geschmack:
 
@@ -137,6 +152,7 @@ crates/
     src/stats.rs      Hörstatistik (history.jsonl, Auswertung, Export)
     src/nowplaying.rs MPRIS, Discord, OBS-Dateien und -Webserver
     src/instance.rs   Einzelinstanz-Sperre
+    src/remote.rs     Fernsteuerung über Unix-Socket
     src/i18n.rs       Sprache (DE/EN), tr(de, en)
     src/data.rs       eingebettete deutsche Kanaldaten
     data/channels_de.json  Gruppen, Tempo, Beschreibungen
